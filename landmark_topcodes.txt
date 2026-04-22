@@ -1,0 +1,160 @@
+a_landmark_id,shortname,name,description,picture,a_meas_source_id,topcode
+9,NBc,"Back neck point","tip of the prominent bone at the base of the back of the neck (spinous process of the seventh cervical 
+vertebra) in the mid-sagittal plane, and projected posteriorly to the surface of the skin",NULL,1,31
+12,NFr,"Front neck point","crossing point of the line connecting medial superior boarders of the left and right clavicles and front 
+median line",NULL,1,47
+10,NsiRi,"Side neck point Right","crossing point of the neck base line and the anterior border of the trapezius muscle.
+ Side neck points are determined when locating neck base line (3.2.1)
+Also check description of Ansur II",NULL,1,55
+11,NsiLe,"Side neck point Left","crossing point of the neck base line and the anterior border of the trapezius muscle.
+ Side neck points are determined when locating neck base line (3.2.1)
+Also check description of Ansur II",NULL,1,59
+1,ShldrRi,"Shoulder point  Right","most lateral point of the lateral edge of the spine (acromial process) of the scapula, projected vertically to the surface of the skin",NULL,1,61
+2,ShldrLe,"Shoulder point  Left","most lateral point of the lateral edge of the spine (acromial process) of the scapula, projected vertically to the surface of the skin",NULL,1,79
+19,FoldFrRi,"Armpit front fold point Right","front fold point of the armpit on arm scye line determined using a scale placed under arm
+ The level is decided as the upper edge of a rule placed under the armpit.",NULL,1,87
+21,FoldBcRi,"Armpit back fold point Right","back fold point of the armpit on arm scye line determined using a scale placed under armThe level is decided as the upper edge of a rule placed under the armpit.",NULL,1,91
+20,FoldFrLe,"Armpit front fold point Left","front fold point of the armpit on arm scye line determined using a scale placed under arm
+ The level is decided as the upper edge of a rule placed under the armpit.",NULL,1,93
+22,FoldBcLe,"Armpit back fold point Left","back fold point of the armpit on arm scye line determined using a scale placed under armThe level is decided as the upper edge of a rule placed under the armpit.",NULL,1,103
+14,ElbRi,"Elbow point Right","most prominent point of the olecranon of ulna",NULL,1,107
+15,ElbLe,"Elbow point Left","most prominent point of the olecranon of ulna",NULL,1,109
+31,WrPRi,"Wrist point Right","most prominent point of the bulge of the head of ulna (prominent bone at the little finger side of the wrist)",NULL,1,115
+32,WrPLe,"Wrist point Left","most prominent point of the bulge of the head of ulna (prominent bone at the little finger side of the wrist)",NULL,1,117
+16,BuPRi,"Bust point Right","most anterior point of the bust when wearing bra",NULL,1,121
+17,BuPLe,"Bust point Left","most anterior point of the bust when wearing bra",NULL,1,143
+23,LoRibRi,"Lowest rib point Right","inferior point of the bottom of the rib cage (tenth rib) projected horizontally, 45 degrees from the midsagittal 
+plane, to the surface of the skin",NULL,1,151
+24,LoRibLe,"Lowest rib point Left","inferior point of the bottom of the rib cage (tenth rib) projected horizontally, 45 degrees from the midsagittal 
+plane, to the surface of the skin",NULL,1,155
+25,HiHipRi,"Highest point of the hip bone Right","highest point at the side of the upper border of the iliac crest",NULL,1,157
+26,HiHipLe,"Highest point of the hip bone Left","highest point at the side of the upper border of the iliac crest",NULL,1,167
+131,HiLRi,"Seat Buttock projection Right","The most posterior point, or center of the most 
+posterior area of the buttocks.
+This point is often compounded with the hip 
+and used to define that measurement, where it 
+may actually be higher",NULL,1,171
+132,HiLLe,"Seat Buttock projection Left","The most posterior point, or center of the most 
+posterior area of the buttocks.
+This point is often compounded with the hip 
+and used to define that measurement, where it 
+may actually be higher",NULL,1,173
+79,UpKnRi,"Suprapatella Right","DESCRIPTION: The superior point of the patella (kneecap).
+PROCEDURE: Participant stands erect on a table with the patella relaxed. Stand in
+front of the participant and grasp the sides of the patella between the thumb and third
+finger, using the index finger to locate the top of the patella. In trying to locate the upper
+border of the patella, it may help to run your thumb and third finger up and down along
+its upper sides. When the top of the kneecap has been located, draw a short horizontal
+line through the point.
+CAUTION: Participants will tend to lock their knees when this landmark is being located.
+If the participant has difficulty relaxing the knee, firmly grasp the participant's thigh a few
+inches above the knee and then let go. This usually has the effect of relaxing the
+patella. If the participant is still unable to relax the knee, move on to other landmarks,
+and then try the patella landmark again.",NULL,1,179
+80,UpKnLe,"Suprapatella Left","DESCRIPTION: The superior point of the patella (kneecap).
+PROCEDURE: Participant stands erect on a table with the patella relaxed. Stand in
+front of the participant and grasp the sides of the patella between the thumb and third
+finger, using the index finger to locate the top of the patella. In trying to locate the upper
+border of the patella, it may help to run your thumb and third finger up and down along
+its upper sides. When the top of the kneecap has been located, draw a short horizontal
+line through the point.
+CAUTION: Participants will tend to lock their knees when this landmark is being located.
+If the participant has difficulty relaxing the knee, firmly grasp the participant's thigh a few
+inches above the knee and then let go. This usually has the effect of relaxing the
+patella. If the participant is still unable to relax the knee, move on to other landmarks,
+and then try the patella landmark again.",NULL,1,181
+27,KnCRi,"Centre point of kneecap Right","centre of patella when the thigh muscles are relaxed",NULL,1,185
+28,KnCLe,"Centre point of kneecap Left","centre of patella when the thigh muscles are relaxed",NULL,1,199
+29,OutAnkRi,"Outer ankle point Right","most lateral point of the outer ankle bone (lateral malleolus)",NULL,1,203
+30,OutAnkLe,"Outer ankle point Left","most lateral point of the outer ankle bone (lateral malleolus)",NULL,1,205
+145,ToBRi,"Toe base Right","Point at the middle of the bases of the big and second toe",NULL,1,211
+146,ToBLe,"Toe base Left","Point at the middle of the bases of the big and second toe",NULL,1,213
+133,WHFrC,"FrC of Waist circumference horizontal","Front center of Waist circumference horizontal",NULL,1,217
+134,WHBcC,"BcC of Waist circumference horizontal","Back center of Waist circumference horizontal",NULL,1,227
+135,WHRiC,"RiC of Waist circumference horizontal","Right side point of Waist circumference horizontal (center of right side)",NULL,1,229
+136,WHLeC,"LeC of Waist circumference horizontal","Left side point of Waist circumference horizontal (center of left side)",NULL,1,233
+137,WNFrC,"FrC of Waist circumference natural","Front center of Waist circumference natural",NULL,1,241
+138,WNBcC,"BcC of Waist circumference natural","Back center of Waist circumference natural",NULL,1,271
+139,WNRiC,"RiC of Waist circumference natural","Right side point of Waist circumference natural (center of right side)",NULL,1,279
+140,WNLeC,"LeC of Waist circumference natural","Left side point of Waist circumference natural (center of left side)",NULL,1,283
+141,WPFrC,"FrC of Waist circumference preferred","Front center of Waist circumference preferred",NULL,1,285
+142,WPBcC,"BcC of Waist circumference preferred","Back center of Waist circumference preferred",NULL,1,295
+143,WPRiC,"RiC of Waist circumference preferred","Right side point of Waist circumference preferred (center of right side)",NULL,1,299
+144,WPLeC,"LeC of Waist circumference preferred","Left side point of Waist circumference preferred (center of left side)",NULL,1,301
+93,VP,"Vertex Point","
+The highest point of the crown when the head is positioned in the Frankfurt Horizontal Plane (orbitale-tragion plane).",NULL,2,1
+3,Forh,"Centre point of brow ridge","most anterior point of the forehead between the brow ridges in the mid-sagittal plane",NULL,2,2
+73,Oph,Opisthocranion,"DESCRIPTION: The posterior point on the back of the head.
+PROCEDURE: Participant stands, looking straight ahead and with wig cap in place.
+Stand to the right of the participant and locate the landmark by palpation along the back
+of the head in the midsagittal plane. Place a dot on it.
+NOTE: This landmark is identified and marked in the scanning station.",NULL,2,3
+45,EctOrbRi,"Ectoorbitale Right","DESCRIPTION: The posterior point on the frontal process of the zygomatic bone at the
+level of the outer corner of the eye.
+PROCEDURE: The participant stands, looking straight ahead, with facial muscles
+relaxed. Stand in front of the participant and locate the most posterior point on the
+frontal process of the zygomatic bone by palpation. Place a dot on each landmark.",NULL,2,4
+8,Chin,"Lowest point of chin","lowest point of the tip of the chin in the midsagittal plane, projected anteriorly when the head is held in 
+the Frankfurt plane",NULL,2,5
+67,ShldrMidRi,"Midshoulder Right","DESCRIPTION: The point on top of the right shoulder midway between the neck (right
+trapezius point) and the tip of the shoulder (acromion, right).
+REQUIRED LANDMARKS: Trapezius, right; acromion, right.
+PROCEDURE: Participant stands in the anthropometric standing position. Stand
+behind the participant and lay a tape along the top of the shoulder from the trapezius
+point, at the juncture of the neck and shoulder, to the acromion landmark at the tip of
+the shoulder. Note one-half of the measured distance, and draw a line from front to back
+across the shoulder at that point. Make sure the line crosses over the top of the
+trapezius muscle at that location.
+REQUIRED INSTRUMENTS: Steel tape.",NULL,2,6
+18,ChP,"Centre chest point","point on the union of the third and fourth sternebrae, in the midsagittal plane",NULL,2,7
+41,DelPRi,"Deltoid Point Righ","DESCRIPTION: The midpoint of the left and right deltoid muscles3.
+PROCEDURE: Participant is in the anthropometric standing position. Stand in front of
+the participant and locate, by inspection, the midpoint of the right upper arm overlying
+the deltoid muscle. Draw a short horizontal mark through the landmark. Repeat the
+process on the left side.",NULL,2,8
+42,DelPLe,"Deltoid Point Left","DESCRIPTION: The midpoint of the left and right deltoid muscles3.
+PROCEDURE: Participant is in the anthropometric standing position. Stand in front of
+the participant and locate, by inspection, the midpoint of the right upper arm overlying
+the deltoid muscle. Draw a short horizontal mark through the landmark. Repeat the
+process on the left side.",NULL,2,9
+129,Crc,CROTCH,"Point calculated midway between the right and left trochanterion landmarks at the level of
+Crotch Height as measured with the anthropometer.",NULL,2,10
+43,FoRi,"Dorsal Juncture of the Foot and Leg Right","DESCRIPTION: The top of a skin crease between the foot and the front of the ankle
+when the knees and ankles are flexed about 30 degrees.
+PROCEDURE: Participant stands on the table with the feet flat on the table and the
+knees bent so that distinct skin creases appear on the top of the foot at its juncture with
+the ankle. Stand in front of the participant and locate the top of the deepest and longest
+crease by inspection. Ask the participant to stand erect and then draw a short horizontal
+line through the point.",NULL,2,11
+149,CrotchBc,"Crotchpoint Back","Highest point between the legs observed from the back of the body",NULL,2,14
+150,UndBuPRi,"Under Bust Right","Point at the crease under the bust down from the bustpoint BuPRi",NULL,2,15
+151,UndBuPLe,"Under Bust Left","Point at the crease under the bust down from the bustpoint BuPLe",NULL,2,16
+57,NAd2,Infrathyroid,"DESCRIPTION: The inferior point of the thyroid cartilage (Adam's apple) in the
+midsagittal plane.
+PROCEDURE: Participant stands with the head in the Frankfurt plane. Stand in front of
+the participant and palpate the smooth lateral surface of the thyroid cartilage moving
+downwards until you feel the space between the thyroid cartilage and the cricoid
+cartilage just below it. Then locate the bottom point of the thyroid cartilage in the
+midsagittal plane. Draw a short horizontal line through the landmark.
+CAUTION: Be sure the participant's head is in the Frankfurt plane.",NULL,2,17
+44,FoLe,"Dorsal Juncture of the Foot and Leg Left","DESCRIPTION: The top of a skin crease between the foot and the front of the ankle
+when the knees and ankles are flexed about 30 degrees.
+PROCEDURE: Participant stands on the table with the feet flat on the table and the
+knees bent so that distinct skin creases appear on the top of the foot at its juncture with
+the ankle. Stand in front of the participant and locate the top of the deepest and longest
+crease by inspection. Ask the participant to stand erect and then draw a short horizontal
+line through the point.",NULL,2,18
+68,ShldrMidLe,"Midshoulder Left","DESCRIPTION: The point on top of the right shoulder midway between the neck (right
+trapezius point) and the tip of the shoulder (acromion, right).
+REQUIRED LANDMARKS: Trapezius, right; acromion, right.
+PROCEDURE: Participant stands in the anthropometric standing position. Stand
+behind the participant and lay a tape along the top of the shoulder from the trapezius
+point, at the juncture of the neck and shoulder, to the acromion landmark at the tip of
+the shoulder. Note one-half of the measured distance, and draw a line from front to back
+across the shoulder at that point. Make sure the line crosses over the top of the
+trapezius muscle at that location.
+REQUIRED INSTRUMENTS: Steel tape.",NULL,2,19
+130,StS,"Standing surface",,NULL,4,12
+152,SeatS,"Seat surface","Surface of the seat/chair",NULL,4,13
+147,Shldr2Ri,"Garment Shoulder point Right","Point on the armscye where classic shoulderseam would end. Ussually placed more to the front than ShldrRi, but always on the same line of scye",NULL,4,20
+148,Shldr2Le,"Garment Shoulder point Left","Point on the armscye where classic shoulderseam would end. Ussually placed more to the front than ShldrLe, but always on the same line of scye",NULL,4,21

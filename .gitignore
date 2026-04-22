@@ -1,0 +1,12 @@
+input/
+output/
+*.blend
+*.blend1
+*.blend2
+*.blend3
+*.obj
+!skeleton.py
+!sample.txt
+!instructions.md
+!CODEX.md
+!landmark_topcodes.txt
