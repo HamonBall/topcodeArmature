@@ -605,6 +605,374 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
     return armature_object
 
 
+def add_doll_ik_controls(armature_object: bpy.types.Object) -> int:
+    control_specs = [
+        ("CTRL_hand_right", "hand_right", 4),
+        ("CTRL_hand_left", "hand_left", 4),
+        ("CTRL_foot_right", "foot_right", 3),
+        ("CTRL_foot_left", "foot_left", 3),
+    ]
+    elbow_pole_specs = [
+        ("CTRL_elbow_right", "elbow_right"),
+        ("CTRL_elbow_left", "elbow_left"),
+    ]
+
+    armature_object.show_in_front = True
+
+    bpy.ops.object.select_all(action="DESELECT")
+    armature_object.select_set(True)
+    bpy.context.view_layer.objects.active = armature_object
+    bpy.ops.object.mode_set(mode="EDIT")
+
+    edit_bones = armature_object.data.edit_bones
+    added = 0
+
+    def add_control_bone(name: str, head: Vector, tail: Vector) -> None:
+        nonlocal added
+        if name in edit_bones:
+            return
+        bone = edit_bones.new(name)
+        bone.head = head
+        bone.tail = ensure_distance(head, tail, Vector((0.0, 0.0, 0.08)))
+        bone.use_deform = False
+        added += 1
+
+    shoulder_points: list[Vector] = []
+    for name in ("shoulder_right", "shoulder_left"):
+        bone = edit_bones.get(name)
+        if bone is not None:
+            shoulder_points.append(bone.head.copy())
+            shoulder_points.append(bone.tail.copy())
+    torso_center = average(shoulder_points) if shoulder_points else Vector((0.0, 0.0, 0.0))
+    reach_specs: dict[str, dict[str, float | str]] = {}
+
+    for ctrl_name, end_bone_name, chain_count in control_specs:
+        end_bone = edit_bones.get(end_bone_name)
+        if end_bone is None:
+            continue
+        head = end_bone.tail.copy()
+        tail = head + Vector((0.0, 0.0, 0.12))
+        add_control_bone(ctrl_name, head, tail)
+
+        chain_bones = []
+        chain_bone = end_bone
+        for _ in range(max(1, chain_count)):
+            if chain_bone is None:
+                break
+            chain_bones.append(chain_bone)
+            chain_bone = chain_bone.parent
+        if chain_bones:
+            root_bone = chain_bones[-1]
+            anchor_name = f"{ctrl_name}_anchor"
+            anchor_head = root_bone.head.copy()
+            anchor_tail = anchor_head + Vector((0.0, 0.0, 0.08))
+            add_control_bone(anchor_name, anchor_head, anchor_tail)
+            reach_specs[ctrl_name] = {
+                "anchor": anchor_name,
+                "distance": sum((bone.tail - bone.head).length for bone in chain_bones) * 1.02,
+            }
+
+    for ctrl_name, elbow_bone_name in elbow_pole_specs:
+        elbow_bone = edit_bones.get(elbow_bone_name)
+        if elbow_bone is None:
+            continue
+        elbow_mid = (elbow_bone.head + elbow_bone.tail) * 0.5
+        inward = torso_center - elbow_mid
+        inward.z = 0.0
+        if inward.length > 1e-6:
+            inward.normalize()
+        arm_span = abs(elbow_mid.x - torso_center.x)
+        pole_distance = max(0.04, min(0.14, arm_span * 0.35))
+        head = elbow_mid + inward * pole_distance
+        head.y = (head.y + torso_center.y) * 0.5
+        tail = head + Vector((0.0, 0.0, 0.12))
+        add_control_bone(ctrl_name, head, tail)
+
+    bpy.ops.object.mode_set(mode="POSE")
+
+    def chain_pose_names(end_pose_bone, chain_count: int) -> list[str]:
+        names = []
+        pose_bone = end_pose_bone
+        for _ in range(max(1, chain_count)):
+            if pose_bone is None:
+                break
+            names.append(pose_bone.name)
+            pose_bone = pose_bone.parent
+        return names
+
+    def snapshot_chain(names: list[str]) -> dict[str, tuple[Vector, Vector]]:
+        bpy.context.view_layer.update()
+        snap: dict[str, tuple[Vector, Vector]] = {}
+        for name in names:
+            pose_bone = armature_object.pose.bones.get(name)
+            if pose_bone is not None:
+                snap[name] = (pose_bone.head.copy(), pose_bone.tail.copy())
+        return snap
+
+    def chain_delta(names: list[str], baseline: dict[str, tuple[Vector, Vector]]) -> float:
+        bpy.context.view_layer.update()
+        total = 0.0
+        for name in names:
+            pose_bone = armature_object.pose.bones.get(name)
+            if pose_bone is None or name not in baseline:
+                continue
+            base_head, base_tail = baseline[name]
+            total += (pose_bone.head - base_head).length
+            total += (pose_bone.tail - base_tail).length
+        return total
+
+    def tune_pole_angle(ik, end_pose_bone, chain_count: int) -> None:
+        names = chain_pose_names(end_pose_bone, chain_count)
+        old_mute = ik.mute
+        ik.mute = True
+        baseline = snapshot_chain(names)
+        ik.mute = False
+
+        candidates = [(-math.pi + (2.0 * math.pi * i / 72.0)) for i in range(73)]
+        best_angle = 0.0
+        best_score = float("inf")
+        for angle in candidates:
+            ik.pole_angle = angle
+            score = chain_delta(names, baseline)
+            if score < best_score:
+                best_score = score
+                best_angle = angle
+
+        step = math.radians(5.0)
+        for _ in range(3):
+            local_candidates = [best_angle + step * i for i in range(-4, 5)]
+            for angle in local_candidates:
+                wrapped = math.atan2(math.sin(angle), math.cos(angle))
+                ik.pole_angle = wrapped
+                score = chain_delta(names, baseline)
+                if score < best_score:
+                    best_score = score
+                    best_angle = wrapped
+            step *= 0.25
+
+        ik.pole_angle = best_angle
+        ik.mute = old_mute
+        bpy.context.view_layer.update()
+
+    def add_reach_limit(ctrl_name: str) -> None:
+        spec = reach_specs.get(ctrl_name)
+        ctrl_pose_bone = armature_object.pose.bones.get(ctrl_name)
+        if spec is None or ctrl_pose_bone is None:
+            return
+        limit = ctrl_pose_bone.constraints.get(f"LIMIT_REACH_{ctrl_name}")
+        if limit is None:
+            limit = ctrl_pose_bone.constraints.new(type="LIMIT_DISTANCE")
+            limit.name = f"LIMIT_REACH_{ctrl_name}"
+        limit.target = armature_object
+        limit.subtarget = str(spec["anchor"])
+        limit.distance = float(spec["distance"])
+        limit.limit_mode = "LIMITDIST_INSIDE"
+        limit.owner_space = "WORLD"
+        limit.target_space = "WORLD"
+        limit.influence = 1.0
+
+    for ctrl_name, end_bone_name, chain_count in control_specs:
+        if ctrl_name not in armature_object.pose.bones or end_bone_name not in armature_object.pose.bones:
+            continue
+        add_reach_limit(ctrl_name)
+        end_pose_bone = armature_object.pose.bones[end_bone_name]
+        ik = end_pose_bone.constraints.get(f"IK_{ctrl_name}")
+        if ik is None:
+            ik = end_pose_bone.constraints.new(type="IK")
+            ik.name = f"IK_{ctrl_name}"
+            ik.target = armature_object
+            ik.subtarget = ctrl_name
+            ik.chain_count = chain_count
+            ik.use_stretch = False
+            ik.iterations = 32
+
+        pole_name = None
+        if ctrl_name == "CTRL_hand_right":
+            pole_name = "CTRL_elbow_right"
+        elif ctrl_name == "CTRL_hand_left":
+            pole_name = "CTRL_elbow_left"
+        if pole_name and pole_name in armature_object.pose.bones:
+            ik.pole_target = armature_object
+            ik.pole_subtarget = pole_name
+            tune_pole_angle(ik, end_pose_bone, chain_count)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return added
+
+
+def point_to_segment_distance(point: Vector, start: Vector, end: Vector) -> float:
+    segment = end - start
+    length_sq = segment.length_squared
+    if length_sq <= 1e-12:
+        return (point - start).length
+    t = max(0.0, min(1.0, (point - start).dot(segment) / length_sq))
+    closest = start + segment * t
+    return (point - closest).length
+
+
+def segment_axis_projection(point: Vector, start: Vector, end: Vector) -> tuple[float, float]:
+    segment = end - start
+    length = segment.length
+    if length <= 1e-12:
+        return 0.0, 0.0
+    axis = segment / length
+    return (point - start).dot(axis), length
+
+
+def weight_multiplier_for_bone(
+    bone_name: str,
+    point: Vector,
+    start: Vector,
+    end: Vector,
+) -> float:
+    projection, length = segment_axis_projection(point, start, end)
+    if bone_name.startswith("hand_"):
+        # Keep hand influence mostly in front of the wrist and extend it
+        # beyond the short hand bone so fingertips stay with the hand.
+        if projection < -0.10 * length:
+            return 0.03
+        if projection < 0.0:
+            return 0.15
+        if projection <= 2.20 * length:
+            return 2.40
+        return 1.0
+
+    if bone_name.startswith("wrist_"):
+        # Forearm should taper off aggressively once the point is in the hand.
+        if projection > 1.25 * length:
+            return 0.01
+        if projection > 1.05 * length:
+            return 0.08
+        if projection > 0.90 * length:
+            return 0.25
+        return 1.0
+
+    if bone_name.startswith("elbow_"):
+        # Keep elbow/forearm from holding onto palm or fingertips.
+        if projection > 1.05 * length:
+            return 0.02
+        return 1.0
+
+    return 1.0
+
+
+def deform_bone_segments(armature_object: bpy.types.Object) -> dict[str, tuple[Vector, Vector, float]]:
+    segments: dict[str, tuple[Vector, Vector, float]] = {}
+    matrix = armature_object.matrix_world
+    for bone_name in BONE_NAMES:
+        bone = armature_object.data.bones.get(bone_name)
+        if bone is None:
+            continue
+        head = matrix @ bone.head_local
+        tail = matrix @ bone.tail_local
+        length = max((tail - head).length, 0.02)
+        segments[bone_name] = (head, tail, length)
+    return segments
+
+
+def weight_stats(mesh_object: bpy.types.Object) -> tuple[int, int, float]:
+    deform_group_names = {group.name for group in mesh_object.vertex_groups if group.name in BONE_NAMES}
+    weighted_vertices = 0
+    total_influences = 0
+    for vertex in mesh_object.data.vertices:
+        influences = [
+            group.weight
+            for group in vertex.groups
+            if mesh_object.vertex_groups[group.group].name in deform_group_names and group.weight > 1e-5
+        ]
+        if influences:
+            weighted_vertices += 1
+            total_influences += len(influences)
+    total_vertices = len(mesh_object.data.vertices)
+    avg_influences = (total_influences / weighted_vertices) if weighted_vertices else 0.0
+    return weighted_vertices, total_vertices, avg_influences
+
+
+def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
+    segments = deform_bone_segments(armature_object)
+    group_map = {}
+    for bone_name in BONE_NAMES:
+        group = mesh_object.vertex_groups.get(bone_name)
+        if group is None:
+            group = mesh_object.vertex_groups.new(name=bone_name)
+        group_map[bone_name] = group
+
+    for vertex in mesh_object.data.vertices:
+        point = mesh_object.matrix_world @ vertex.co
+        scored: list[tuple[str, float]] = []
+        for bone_name, (head, tail, length) in segments.items():
+            distance = point_to_segment_distance(point, head, tail)
+            radius = max(0.04, length * 0.6)
+            weight = math.exp(-((distance / radius) ** 2))
+            weight *= weight_multiplier_for_bone(bone_name, point, head, tail)
+            if weight > 1e-4:
+                scored.append((bone_name, weight))
+
+        if not scored:
+            nearest_bone = min(
+                segments.items(),
+                key=lambda item: point_to_segment_distance(point, item[1][0], item[1][1]),
+            )[0]
+            group_map[nearest_bone].add([vertex.index], 1.0, "REPLACE")
+            continue
+
+        scored.sort(key=lambda item: item[1], reverse=True)
+        top = scored[:4]
+        total = sum(weight for _, weight in top)
+        if total <= 1e-8:
+            nearest_bone = top[0][0]
+            group_map[nearest_bone].add([vertex.index], 1.0, "REPLACE")
+            continue
+
+        for bone_name, weight in top:
+            group_map[bone_name].add([vertex.index], weight / total, "REPLACE")
+
+    modifier = mesh_object.modifiers.get("Armature")
+    if modifier is None:
+        modifier = mesh_object.modifiers.new(name="Armature", type="ARMATURE")
+    modifier.object = armature_object
+    mesh_object.parent = armature_object
+    return "distance_fallback"
+
+
+def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> None:
+    segments = deform_bone_segments(armature_object)
+    for side in ("right", "left"):
+        hand_name = f"hand_{side}"
+        wrist_name = f"wrist_{side}"
+        elbow_name = f"elbow_{side}"
+        if hand_name not in segments or wrist_name not in segments:
+            continue
+
+        hand_group = mesh_object.vertex_groups.get(hand_name)
+        wrist_group = mesh_object.vertex_groups.get(wrist_name)
+        elbow_group = mesh_object.vertex_groups.get(elbow_name)
+        if hand_group is None or wrist_group is None:
+            continue
+
+        hand_start, hand_end, hand_length = segments[hand_name]
+        hand_axis = hand_end - hand_start
+        if hand_axis.length <= 1e-12:
+            continue
+        hand_axis.normalize()
+
+        for vertex in mesh_object.data.vertices:
+            point = mesh_object.matrix_world @ vertex.co
+            along_hand = (point - hand_start).dot(hand_axis)
+            hand_distance = point_to_segment_distance(point, hand_start, hand_end)
+            if along_hand < 0.15 * hand_length:
+                continue
+            if hand_distance > max(0.06, hand_length * 1.6):
+                continue
+
+            # Push distal hand vertices onto the hand bone so fingertips do not
+            # lag behind the hand transform.
+            hand_group.add([vertex.index], 0.85, "REPLACE")
+            wrist_group.add([vertex.index], 0.12, "REPLACE")
+            if elbow_group is not None:
+                elbow_group.add([vertex.index], 0.03, "REPLACE")
+
+
 def parent_with_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
     bpy.ops.object.select_all(action="DESELECT")
     mesh_object.select_set(True)
@@ -613,11 +981,17 @@ def parent_with_weights(mesh_object: bpy.types.Object, armature_object: bpy.type
 
     try:
         bpy.ops.object.parent_set(type="ARMATURE_AUTO")
-        return "automatic"
+        weighted_vertices, total_vertices, _avg_influences = weight_stats(mesh_object)
+        if total_vertices and (weighted_vertices / total_vertices) >= 0.98:
+            rebalance_hand_weights(mesh_object, armature_object)
+            return "automatic_plus_hand_rebalance"
+        method = assign_distance_weights(mesh_object, armature_object)
+        rebalance_hand_weights(mesh_object, armature_object)
+        return f"{method}_plus_hand_rebalance"
     except RuntimeError:
-        modifier = mesh_object.modifiers.new(name="Armature", type="ARMATURE")
-        modifier.object = armature_object
-        return "modifier_only"
+        method = assign_distance_weights(mesh_object, armature_object)
+        rebalance_hand_weights(mesh_object, armature_object)
+        return f"{method}_plus_hand_rebalance"
 
 
 def attach_topcodes(mesh_object: bpy.types.Object, topcodes: dict[int, Vector]) -> None:
@@ -671,6 +1045,7 @@ def process_avatar(
     topcodes = topcodes_from_markers(markers, vertices)
     landmarks = derive_landmarks(vertices, bvh, topcodes)
     armature_object = create_armature(obj_path.stem, landmarks)
+    control_count = add_doll_ik_controls(armature_object)
     weight_method = parent_with_weights(mesh_object, armature_object)
     attach_topcodes(mesh_object, topcodes)
 
@@ -686,7 +1061,7 @@ def process_avatar(
         "bone_count": str(len(BONE_NAMES)),
         "weight_method": weight_method,
         "output_path": str(blend_path),
-        "warnings": f"exported_obj={exported_obj_path}",
+        "warnings": f"exported_obj={exported_obj_path};ik_controls={control_count}",
     }
 
 
