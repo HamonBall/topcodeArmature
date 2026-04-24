@@ -870,6 +870,142 @@ def deform_bone_segments(armature_object: bpy.types.Object) -> dict[str, tuple[V
     return segments
 
 
+def chain_distance(
+    point: Vector,
+    segments: dict[str, tuple[Vector, Vector, float]],
+    bone_names: list[str],
+) -> float:
+    distances = [
+        point_to_segment_distance(point, segments[name][0], segments[name][1])
+        for name in bone_names
+        if name in segments
+    ]
+    return min(distances) if distances else float("inf")
+
+
+def body_center_x(segments: dict[str, tuple[Vector, Vector, float]]) -> float:
+    spine = segments.get("spine")
+    if spine is not None:
+        return (spine[0].x + spine[1].x) * 0.5
+    xs = [point.x for head, tail, _length in segments.values() for point in (head, tail)]
+    return sum(xs) / len(xs) if xs else 0.0
+
+
+def rig_side_sign(segments: dict[str, tuple[Vector, Vector, float]]) -> float:
+    pairs = [
+        ("shoulder_right", "shoulder_left"),
+        ("hip_right", "hip_left"),
+        ("knee_right", "knee_left"),
+        ("ankle_right", "ankle_left"),
+    ]
+    score = 0.0
+    count = 0
+    for right_name, left_name in pairs:
+        if right_name in segments and left_name in segments:
+            right_mid = (segments[right_name][0] + segments[right_name][1]) * 0.5
+            left_mid = (segments[left_name][0] + segments[left_name][1]) * 0.5
+            score += right_mid.x - left_mid.x
+            count += 1
+    if count == 0:
+        return 1.0
+    return 1.0 if score >= 0.0 else -1.0
+
+
+def body_height_scale(segments: dict[str, tuple[Vector, Vector, float]]) -> float:
+    zs = [point.z for head, tail, _length in segments.values() for point in (head, tail)]
+    if not zs:
+        return 1.0
+    return max(max(zs) - min(zs), 0.5)
+
+
+def signed_side_value(
+    point: Vector,
+    center_x: float,
+    right_sign: float,
+) -> float:
+    return right_sign * (point.x - center_x)
+
+
+def points_along_chain(
+    point: Vector,
+    segments: dict[str, tuple[Vector, Vector, float]],
+    bone_names: list[str],
+) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for bone_name in bone_names:
+        if bone_name not in segments:
+            continue
+        start, end, _length = segments[bone_name]
+        projection, _segment_length = segment_axis_projection(point, start, end)
+        result[bone_name] = projection
+    return result
+
+
+def candidate_bones_for_vertex(
+    point: Vector,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[str]:
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    height_scale = body_height_scale(segments)
+    center_band = 0.06 * height_scale
+
+    right_arm = ["shoulder_right", "upper_arm_right", "elbow_right", "wrist_right", "hand_right"]
+    left_arm = ["shoulder_left", "upper_arm_left", "elbow_left", "wrist_left", "hand_left"]
+    right_leg = ["hip_right", "knee_right", "ankle_right", "foot_right"]
+    left_leg = ["hip_left", "knee_left", "ankle_left", "foot_left"]
+
+    spine = segments.get("spine")
+    hip_z = spine[0].z if spine is not None else point.z
+    shoulder_z = spine[1].z if spine is not None else point.z
+    upper_body_split = hip_z + 0.18 * max(shoulder_z - hip_z, 0.3)
+
+    if abs(point.x - center_x) <= center_band:
+        return ["spine", "shoulder_right", "shoulder_left", "hip_right", "hip_left"]
+
+    side = "right" if signed_side_value(point, center_x, right_sign) > 0.0 else "left"
+    arm_bones = right_arm if side == "right" else left_arm
+    leg_bones = right_leg if side == "right" else left_leg
+    torso_bones = ["spine", f"shoulder_{side}", f"hip_{side}"]
+
+    arm_distance = chain_distance(point, segments, arm_bones)
+    leg_distance = chain_distance(point, segments, leg_bones)
+    torso_distance = chain_distance(point, segments, torso_bones)
+
+    if point.z >= upper_body_split and arm_distance <= min(leg_distance * 0.95, torso_distance * 1.10):
+        projections = points_along_chain(point, segments, arm_bones)
+        shoulder_len = segments[arm_bones[0]][2] if arm_bones[0] in segments else 0.05
+        upper_len = segments[arm_bones[1]][2] if arm_bones[1] in segments else 0.05
+        elbow_len = segments[arm_bones[2]][2] if arm_bones[2] in segments else 0.05
+        wrist_len = segments[arm_bones[3]][2] if arm_bones[3] in segments else 0.05
+
+        if projections.get(arm_bones[3], -1.0) > 0.20 * wrist_len:
+            return arm_bones[3:]
+        if projections.get(arm_bones[2], -1.0) > 0.10 * elbow_len:
+            return arm_bones[2:]
+        if projections.get(arm_bones[1], -1.0) > 0.05 * upper_len:
+            return arm_bones[1:4]
+        return arm_bones[:3]
+
+    if leg_distance <= min(arm_distance * 0.95, torso_distance * 1.10):
+        projections = points_along_chain(point, segments, leg_bones)
+        hip_len = segments[leg_bones[0]][2] if leg_bones[0] in segments else 0.05
+        knee_len = segments[leg_bones[1]][2] if leg_bones[1] in segments else 0.05
+        ankle_len = segments[leg_bones[2]][2] if leg_bones[2] in segments else 0.05
+
+        if projections.get(leg_bones[2], -1.0) > 0.12 * ankle_len:
+            return leg_bones[2:]
+        if projections.get(leg_bones[1], -1.0) > 0.08 * knee_len:
+            return leg_bones[1:]
+        if projections.get(leg_bones[0], -1.0) > 0.10 * hip_len:
+            return leg_bones[:2]
+        return leg_bones[:2] + ["spine"]
+
+    if arm_distance < torso_distance * 0.70:
+        return [f"shoulder_{side}", f"upper_arm_{side}", f"elbow_{side}"]
+    return torso_bones
+
+
 def weight_stats(mesh_object: bpy.types.Object) -> tuple[int, int, float]:
     deform_group_names = {group.name for group in mesh_object.vertex_groups if group.name in BONE_NAMES}
     weighted_vertices = 0
@@ -895,12 +1031,18 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
         group = mesh_object.vertex_groups.get(bone_name)
         if group is None:
             group = mesh_object.vertex_groups.new(name=bone_name)
+        else:
+            group.remove(list(range(len(mesh_object.data.vertices))))
         group_map[bone_name] = group
 
     for vertex in mesh_object.data.vertices:
         point = mesh_object.matrix_world @ vertex.co
+        candidate_bones = candidate_bones_for_vertex(point, segments)
         scored: list[tuple[str, float]] = []
-        for bone_name, (head, tail, length) in segments.items():
+        for bone_name in candidate_bones:
+            if bone_name not in segments:
+                continue
+            head, tail, length = segments[bone_name]
             distance = point_to_segment_distance(point, head, tail)
             radius = max(0.04, length * 0.6)
             weight = math.exp(-((distance / radius) ** 2))
@@ -910,7 +1052,11 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
 
         if not scored:
             nearest_bone = min(
-                segments.items(),
+                (
+                    (bone_name, segments[bone_name])
+                    for bone_name in candidate_bones
+                    if bone_name in segments
+                ),
                 key=lambda item: point_to_segment_distance(point, item[1][0], item[1][1]),
             )[0]
             group_map[nearest_bone].add([vertex.index], 1.0, "REPLACE")
