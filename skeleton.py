@@ -71,6 +71,35 @@ BONE_NAMES = [
     "hand_left",
 ]
 
+SMPL_TO_RIG_BONES = {
+    0: "spine",  # pelvis/root
+    # SMPL's named right side is negative X, but this rig's right side is
+    # positive X. Swap lateral SMPL sides when copying weights to rig groups.
+    1: "hip_right",
+    2: "hip_left",
+    3: "spine",
+    4: "knee_right",
+    5: "knee_left",
+    6: "spine",
+    7: "ankle_right",
+    8: "ankle_left",
+    9: "spine",
+    10: "foot_right",
+    11: "foot_left",
+    12: "spine",
+    13: "shoulder_right",
+    14: "shoulder_left",
+    15: "spine",
+    16: "upper_arm_right",
+    17: "upper_arm_left",
+    18: "elbow_right",
+    19: "elbow_left",
+    20: "wrist_right",
+    21: "wrist_left",
+    22: "hand_right",
+    23: "hand_left",
+}
+
 TOPCODE_RE = re.compile(r"^#\s*topcode_marker\s+(\d+)\s*$")
 
 
@@ -104,6 +133,24 @@ def parse_args() -> argparse.Namespace:
         "--report-path",
         type=Path,
         default=script_dir / "output" / "armature_smooth" / "skeleton_report.csv",
+    )
+    parser.add_argument(
+        "--smpl-fit-cache-dir",
+        type=Path,
+        default=script_dir / "output" / "smpl_fit_cache",
+        help="Folder containing cached Boja/SMPL .npz fits by avatar stem.",
+    )
+    parser.add_argument(
+        "--smpl-model-path",
+        type=Path,
+        default=script_dir / "third_party" / "SMPL-Fitting" / "data" / "body_models" / "smpl" / "SMPL_NEUTRAL.pkl",
+        help="SMPL model pkl used to read template blend weights.",
+    )
+    parser.add_argument(
+        "--weight-method",
+        choices=("auto", "smpl", "legacy"),
+        default="auto",
+        help="auto uses cached SMPL weights when available, otherwise legacy weighting.",
     )
     return parser.parse_args(blender_args())
 
@@ -1024,6 +1071,157 @@ def weight_stats(mesh_object: bpy.types.Object) -> tuple[int, int, float]:
     return weighted_vertices, total_vertices, avg_influences
 
 
+def load_smpl_weights(model_path: Path) -> list[list[tuple[str, float]]]:
+    import numpy as np
+
+    weights_path = model_path
+    if model_path.suffix.lower() != ".npy":
+        default_weights_path = Path(__file__).resolve().parent / "output" / "smpl_fit_cache" / "smpl_neutral_weights.npy"
+        if default_weights_path.exists():
+            weights_path = default_weights_path
+        else:
+            raise FileNotFoundError(
+                f"SMPL weights cache not found: {default_weights_path}. "
+                "Create it from the SMPL pkl before running Blender weight transfer."
+            )
+
+    weights = np.load(str(weights_path))
+    mapped_weights: list[list[tuple[str, float]]] = []
+    for row in weights:
+        bone_totals: dict[str, float] = {}
+        for joint_index, raw_weight in enumerate(row):
+            weight = float(raw_weight)
+            if weight <= 1e-5:
+                continue
+            bone_name = SMPL_TO_RIG_BONES.get(joint_index)
+            if bone_name is None:
+                continue
+            bone_totals[bone_name] = bone_totals.get(bone_name, 0.0) + weight
+
+        top = sorted(bone_totals.items(), key=lambda item: item[1], reverse=True)[:4]
+        total = sum(weight for _bone_name, weight in top)
+        if total <= 1e-8:
+            mapped_weights.append([("spine", 1.0)])
+        else:
+            mapped_weights.append([(bone_name, weight / total) for bone_name, weight in top])
+
+    return mapped_weights
+
+
+def load_smpl_fit_vertices(fit_path: Path) -> list[Vector]:
+    if not fit_path.exists():
+        raise FileNotFoundError(f"SMPL fit cache not found: {fit_path}")
+
+    import numpy as np
+
+    fit = np.load(str(fit_path))
+    return [Vector((float(x), float(y), float(z))) for x, y, z in fit["vertices"].reshape((-1, 3))]
+
+
+def load_smpl_faces(model_path: Path) -> list[tuple[int, int, int]]:
+    import numpy as np
+
+    faces_path = Path(__file__).resolve().parent / "output" / "smpl_fit_cache" / "smpl_neutral_faces.npy"
+    if not faces_path.exists():
+        raise FileNotFoundError(
+            f"SMPL faces cache not found: {faces_path}. "
+            "Create it from the SMPL pkl before running Blender weight transfer."
+        )
+    faces = np.load(str(faces_path))
+    return [tuple(int(value) for value in face) for face in faces]
+
+
+def build_smpl_bvh(
+    smpl_vertices: list[Vector],
+    smpl_faces: list[tuple[int, int, int]],
+) -> tuple[BVHTree, list[tuple[int, int, int]]]:
+    return BVHTree.FromPolygons(smpl_vertices, smpl_faces), smpl_faces
+
+
+def barycentric_weights(point: Vector, a: Vector, b: Vector, c: Vector) -> tuple[float, float, float]:
+    v0 = b - a
+    v1 = c - a
+    v2 = point - a
+    d00 = v0.dot(v0)
+    d01 = v0.dot(v1)
+    d11 = v1.dot(v1)
+    d20 = v2.dot(v0)
+    d21 = v2.dot(v1)
+    denom = d00 * d11 - d01 * d01
+    if abs(denom) <= 1e-12:
+        return 1.0, 0.0, 0.0
+    v = (d11 * d20 - d01 * d21) / denom
+    w = (d00 * d21 - d01 * d20) / denom
+    u = 1.0 - v - w
+    return max(0.0, u), max(0.0, v), max(0.0, w)
+
+
+def blend_smpl_vertex_weights(
+    weighted_vertices: list[tuple[int, float]],
+    smpl_weights: list[list[tuple[str, float]]],
+) -> list[tuple[str, float]]:
+    totals: dict[str, float] = {}
+    for vertex_index, vertex_factor in weighted_vertices:
+        for bone_name, bone_weight in smpl_weights[vertex_index]:
+            totals[bone_name] = totals.get(bone_name, 0.0) + vertex_factor * bone_weight
+
+    top = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:4]
+    total = sum(weight for _bone_name, weight in top)
+    if total <= 1e-8:
+        return [("spine", 1.0)]
+    return [(bone_name, weight / total) for bone_name, weight in top]
+
+
+def assign_smpl_transfer_weights(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    fit_path: Path,
+    model_path: Path,
+) -> str:
+    smpl_vertices = load_smpl_fit_vertices(fit_path)
+    smpl_faces = load_smpl_faces(model_path)
+    smpl_weights = load_smpl_weights(model_path)
+    if len(smpl_vertices) != len(smpl_weights):
+        raise ValueError(
+            f"SMPL vertex/weight count mismatch: {len(smpl_vertices)} vertices, "
+            f"{len(smpl_weights)} weights"
+        )
+    smpl_bvh, smpl_faces = build_smpl_bvh(smpl_vertices, smpl_faces)
+
+    group_map = {}
+    for bone_name in BONE_NAMES:
+        group = mesh_object.vertex_groups.get(bone_name)
+        if group is None:
+            group = mesh_object.vertex_groups.new(name=bone_name)
+        else:
+            group.remove(list(range(len(mesh_object.data.vertices))))
+        group_map[bone_name] = group
+
+    for vertex in mesh_object.data.vertices:
+        point = mesh_object.matrix_world @ vertex.co
+        nearest = smpl_bvh.find_nearest(point)
+        if nearest is None:
+            blended = [("spine", 1.0)]
+        else:
+            nearest_point, _normal, face_index, _distance = nearest
+            face = smpl_faces[face_index]
+            a, b, c = (smpl_vertices[index] for index in face)
+            u, v, w = barycentric_weights(nearest_point, a, b, c)
+            blended = blend_smpl_vertex_weights(
+                [(face[0], u), (face[1], v), (face[2], w)],
+                smpl_weights,
+            )
+        for bone_name, weight in blended:
+            group_map[bone_name].add([vertex.index], weight, "REPLACE")
+
+    modifier = mesh_object.modifiers.get("Armature")
+    if modifier is None:
+        modifier = mesh_object.modifiers.new(name="Armature", type="ARMATURE")
+    modifier.object = armature_object
+    mesh_object.parent = armature_object
+    return "smpl_transfer"
+
+
 def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
     segments = deform_bone_segments(armature_object)
     group_map = {}
@@ -1119,7 +1317,7 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
                 elbow_group.add([vertex.index], 0.03, "REPLACE")
 
 
-def parent_with_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
+def parent_with_legacy_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
     bpy.ops.object.select_all(action="DESELECT")
     mesh_object.select_set(True)
     armature_object.select_set(True)
@@ -1138,6 +1336,32 @@ def parent_with_weights(mesh_object: bpy.types.Object, armature_object: bpy.type
         method = assign_distance_weights(mesh_object, armature_object)
         rebalance_hand_weights(mesh_object, armature_object)
         return f"{method}_plus_hand_rebalance"
+
+
+def parent_with_weights(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    *,
+    weight_method: str,
+    smpl_fit_path: Path,
+    smpl_model_path: Path,
+) -> str:
+    if weight_method in ("auto", "smpl") and smpl_fit_path.exists():
+        try:
+            method = assign_smpl_transfer_weights(
+                mesh_object,
+                armature_object,
+                smpl_fit_path,
+                smpl_model_path,
+            )
+            rebalance_hand_weights(mesh_object, armature_object)
+            return f"{method}_plus_hand_rebalance"
+        except Exception as exc:  # noqa: BLE001
+            if weight_method == "smpl":
+                raise
+            print(f"[weights] SMPL transfer failed for {mesh_object.name}: {exc}")
+
+    return parent_with_legacy_weights(mesh_object, armature_object)
 
 
 def attach_topcodes(mesh_object: bpy.types.Object, topcodes: dict[int, Vector]) -> None:
@@ -1182,6 +1406,9 @@ def process_avatar(
     obj_path: Path,
     output_dir: Path,
     obj_output_dir: Path,
+    smpl_fit_cache_dir: Path,
+    smpl_model_path: Path,
+    weight_method: str,
 ) -> dict[str, str]:
     clear_scene()
     markers = parse_obj_topcodes(obj_path)
@@ -1192,7 +1419,13 @@ def process_avatar(
     landmarks = derive_landmarks(vertices, bvh, topcodes)
     armature_object = create_armature(obj_path.stem, landmarks)
     control_count = add_doll_ik_controls(armature_object)
-    weight_method = parent_with_weights(mesh_object, armature_object)
+    weight_method_used = parent_with_weights(
+        mesh_object,
+        armature_object,
+        weight_method=weight_method,
+        smpl_fit_path=smpl_fit_cache_dir / f"{obj_path.stem}.npz",
+        smpl_model_path=smpl_model_path,
+    )
     attach_topcodes(mesh_object, topcodes)
 
     blend_path = output_dir / f"{obj_path.stem}.blend"
@@ -1205,7 +1438,7 @@ def process_avatar(
         "status": "ok",
         "topcodes_found": str(len(markers)),
         "bone_count": str(len(BONE_NAMES)),
-        "weight_method": weight_method,
+        "weight_method": weight_method_used,
         "output_path": str(blend_path),
         "warnings": f"exported_obj={exported_obj_path};ik_controls={control_count}",
     }
@@ -1248,6 +1481,8 @@ def main() -> int:
     output_dir = args.output_dir.resolve()
     obj_output_dir = args.obj_output_dir.resolve()
     report_path = args.report_path.resolve()
+    smpl_fit_cache_dir = args.smpl_fit_cache_dir.resolve()
+    smpl_model_path = args.smpl_model_path.resolve()
 
     if not input_dir.exists():
         print(f"Input directory does not exist: {input_dir}")
@@ -1262,7 +1497,14 @@ def main() -> int:
     for obj_path in obj_paths:
         print(f"[rig] Processing {obj_path.name}")
         try:
-            row = process_avatar(obj_path, output_dir, obj_output_dir)
+            row = process_avatar(
+                obj_path,
+                output_dir,
+                obj_output_dir,
+                smpl_fit_cache_dir,
+                smpl_model_path,
+                args.weight_method,
+            )
             print(f"[rig] Saved {row['output_path']}")
         except Exception as exc:  # noqa: BLE001
             row = error_row(obj_path, str(exc))

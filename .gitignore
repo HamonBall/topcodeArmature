@@ -1,5 +1,13 @@
 input/
 output/
+third_party/
+.tmp/
+.venv-boja/
+smplx/
+smpl/
+SMPL_python_v*.zip
+smpl_uv_*.png
+__pycache__/
 *.blend
 *.blend1
 *.blend2
@@ -10,3 +18,7 @@ output/
 !instructions.md
 !CODEX.md
 !landmark_topcodes.txt
+!docs/
+!docs/**
+!scripts/
+!scripts/**
