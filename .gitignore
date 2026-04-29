@@ -22,3 +22,5 @@ __pycache__/
 !docs/**
 !scripts/
 !scripts/**
+scripts/**/__pycache__/
+scripts/**/*.pyc

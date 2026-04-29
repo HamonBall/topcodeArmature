@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\\"
 set "PYTHON=%ROOT%.venv-boja\Scripts\python.exe"
 set "INPUT_DIR=%ROOT%output\boja_batch_50_input"
 set "OUTPUT_DIR=%ROOT%output\boja_batch_50_output"
@@ -16,7 +16,7 @@ set "TEMP=%LOCAL_TMP%"
 set "TMP=%LOCAL_TMP%"
 set "TORCH_EXTENSIONS_DIR=%LOCAL_TMP%\torch_extensions"
 
-"%PYTHON%" "%ROOT%configure_boja_for_armature.py" --boja-repo "%BOJA_REPO%" --iterations 50
+"%PYTHON%" "%ROOT%scripts\configure_boja_for_armature.py" --boja-repo "%BOJA_REPO%" --iterations 50
 if errorlevel 1 exit /b %errorlevel%
 
 "%PYTHON%" "%ROOT%smpl_repair.py" ^

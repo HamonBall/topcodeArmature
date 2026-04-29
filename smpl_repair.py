@@ -383,7 +383,7 @@ def run_boja(
         )
         run_shell_command(export_command, boja_repo)
     else:
-        export_script = Path(__file__).resolve().parent / "export_boja_fit_obj.py"
+        export_script = Path(__file__).resolve().parent / "scripts" / "export_boja_fit_obj.py"
         run_command(
             [
                 sys.executable,

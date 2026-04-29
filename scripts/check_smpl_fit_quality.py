@@ -50,7 +50,7 @@ TOPCODE_TO_SMPL = {
 
 
 def parse_args() -> argparse.Namespace:
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-dir", type=Path, default=root / "input")
     parser.add_argument("--fit-cache-dir", type=Path, default=root / "output" / "smpl_fit_cache")

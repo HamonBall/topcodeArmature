@@ -28,7 +28,7 @@ fitting dependencies.
 Run the current stage:
 
 ```bat
-run_smpl_repair.bat
+scripts\run_smpl_repair.bat
 ```
 
 Then run skeleton generation on the repaired folder:
@@ -94,7 +94,7 @@ Keep those files local only. They are ignored by git.
 After cloning `DavidBoja/SMPL-Fitting`, run:
 
 ```bat
-setup_boja_smpl_models.bat
+scripts\setup_boja_smpl_models.bat
 ```
 
 This creates Boja-style filenames under the path expected by the Boja README:
@@ -118,7 +118,7 @@ checks that folder.
 The wrapper command is:
 
 ```bat
-run_smpl_repair_boja.bat
+scripts\run_smpl_repair_boja.bat
 ```
 
 Use a dedicated Python/conda environment for Boja. If it is not the default
@@ -129,12 +129,12 @@ set BOJA_PYTHON=C:\path\to\env\python.exe
 run_smpl_repair_boja.bat
 ```
 
-`run_smpl_repair_boja.bat` now does three things:
+`scripts\run_smpl_repair_boja.bat` now does three things:
 
 - patches `third_party/SMPL-Fitting/configs/config.yaml` for local Windows
   paths, no visualization, no pause, and topcode-derived SMPL landmark names
 - runs Boja `fit_body_model.py onto_scan`
-- exports the newest Boja `.npz` fit result to OBJ using `export_boja_fit_obj.py`
+- exports the newest Boja `.npz` fit result to OBJ using `scripts\export_boja_fit_obj.py`
 
 Placeholders available to Boja command templates:
 

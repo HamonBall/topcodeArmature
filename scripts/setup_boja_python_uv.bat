@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\\"
 set "VENV=%ROOT%.venv-boja"
 
 where uv >nul 2>nul

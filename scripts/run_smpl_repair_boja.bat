@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\\"
 set "BOJA_REPO=%ROOT%third_party\SMPL-Fitting"
 set "LOCAL_TMP=%ROOT%.tmp"
 
@@ -40,7 +40,7 @@ if not exist "%PYTHON%" (
 rem This wrapper expects a local DavidBoja/SMPL-Fitting checkout at:
 rem   third_party\SMPL-Fitting
 
-"%PYTHON%" "%ROOT%configure_boja_for_armature.py" --boja-repo "%BOJA_REPO%" --iterations %BOJA_ITERATIONS%
+"%PYTHON%" "%ROOT%scripts\configure_boja_for_armature.py" --boja-repo "%BOJA_REPO%" --iterations %BOJA_ITERATIONS%
 if errorlevel 1 exit /b %errorlevel%
 
 "%PYTHON%" "%ROOT%smpl_repair.py" ^

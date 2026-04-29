@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\\"
 set "SOURCE=%ROOT%smpl\models"
 set "BOJA=%ROOT%third_party\SMPL-Fitting"
 set "TARGET=%BOJA%\data\body_models\smpl"

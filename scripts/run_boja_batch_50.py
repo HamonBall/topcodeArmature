@@ -16,7 +16,7 @@ def run(args: list[str], cwd: Path, log_handle) -> None:
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     python = root / ".venv-boja" / "Scripts" / "python.exe"
     boja_repo = root / "third_party" / "SMPL-Fitting"
     input_dir = root / "output" / "boja_batch_50_input"
@@ -36,7 +36,7 @@ def main() -> int:
         run(
             [
                 str(python),
-                str(root / "configure_boja_for_armature.py"),
+                str(root / "scripts" / "configure_boja_for_armature.py"),
                 "--boja-repo",
                 str(boja_repo),
                 "--iterations",

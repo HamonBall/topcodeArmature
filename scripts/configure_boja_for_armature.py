@@ -44,7 +44,7 @@ def as_posix(path: Path) -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--boja-repo",
