@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0..\\"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI\"
 set "PYTHON=%ROOT%.venv-boja\Scripts\python.exe"
 set "INPUT_DIR=%ROOT%output\boja_batch_50_input"
 set "OUTPUT_DIR=%ROOT%output\boja_batch_50_output"

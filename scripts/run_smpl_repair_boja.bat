@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0..\\"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI\"
 set "BOJA_REPO=%ROOT%third_party\SMPL-Fitting"
 set "LOCAL_TMP=%ROOT%.tmp"
 

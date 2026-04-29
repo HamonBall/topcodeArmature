@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "ROOT=%~dp0..\\"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI\"
 set "PYTHON=python"
 
 if exist "%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" (
