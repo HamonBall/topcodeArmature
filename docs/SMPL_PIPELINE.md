@@ -6,10 +6,37 @@ Current staged flow:
 
 ```text
 input/*.obj
-  -> smpl_repair.py
-  -> output/smpl_repaired/*.obj
-  -> skeleton.py --input-dir output/smpl_repaired
-  -> output/armature_smooth/*.blend
+  -> Boja SMPL fit
+  -> output/smpl_fit_cache/<avatar>.npz
+  -> skeleton.py --input-dir input --weight-method auto
+  -> output/armature_smpl_weights/*.blend
+```
+
+The important artifact is the cached `.npz` fit. The exported Boja OBJ files are
+useful for visual inspection, but the current rigging pipeline transfers SMPL
+weights from the cached `.npz` back onto the original avatar OBJ.
+
+Run the 50-iteration batch:
+
+```bat
+run_boja_batch_50.bat
+```
+
+This stages these source avatars from `input/` into
+`output/boja_batch_50_input/`, runs Boja, writes exported inspection OBJs to
+`output/boja_batch_50_output/`, and stores reusable fits in
+`output/smpl_fit_cache/`.
+
+After fitting, check landmark quality:
+
+```bat
+".venv-boja\Scripts\python.exe" "scripts\check_smpl_fit_quality.py"
+```
+
+Then build Blender rigs using SMPL-transferred weights:
+
+```bat
+run_skeleton_smpl_weights.bat
 ```
 
 ## Current Backend
@@ -25,10 +52,10 @@ The passthrough backend exists so the pipeline folder structure, reporting, and
 topcode handling can be tested before installing licensed SMPL model files and
 fitting dependencies.
 
-Run the current stage:
+Run the passthrough stage:
 
 ```bat
-scripts\run_smpl_repair.bat
+run_smpl_repair.bat
 ```
 
 Then run skeleton generation on the repaired folder:
@@ -115,10 +142,16 @@ third_party/SMPL-Fitting/data/prior/gmm_08.pkl
 The current checkout already contains this file. `setup_boja_smpl_models.bat`
 checks that folder.
 
-The wrapper command is:
+The wrapper command for all input avatars is:
 
 ```bat
-scripts\run_smpl_repair_boja.bat
+run_smpl_repair_boja.bat
+```
+
+The preferred focused test command is:
+
+```bat
+run_boja_batch_50.bat
 ```
 
 Use a dedicated Python/conda environment for Boja. If it is not the default

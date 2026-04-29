@@ -13,7 +13,24 @@ from pathlib import Path
 def run(args: list[str], cwd: Path, log_handle) -> None:
     log_handle.write("\n> " + " ".join(args) + "\n")
     log_handle.flush()
-    subprocess.run(args, cwd=str(cwd), stdout=log_handle, stderr=log_handle, check=True)
+    process = subprocess.Popen(
+        args,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    for line in process.stdout:
+        print(line, end="")
+        log_handle.write(line)
+        log_handle.flush()
+    return_code = process.wait()
+    if return_code:
+        raise subprocess.CalledProcessError(return_code, args)
 
 
 def main() -> int:
