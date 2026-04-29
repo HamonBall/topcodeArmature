@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,14 @@ def main() -> int:
     log_path = output_dir / "boja_batch_50.log"
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    input_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    for name in ("1157.obj", "1039A.obj", "1158.obj", "1023.obj", "1007A.obj"):
+        src = root / "input" / name
+        if not src.exists():
+            raise FileNotFoundError(f"Batch source avatar not found: {src}")
+        shutil.copyfile(src, input_dir / name)
 
     os.environ["TEMP"] = str(tmp_dir)
     os.environ["TMP"] = str(tmp_dir)
