@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import heapq
 import json
 import math
 import re
@@ -1053,6 +1054,234 @@ def candidate_bones_for_vertex(
     return torso_bones
 
 
+def mesh_graph_adjacency(mesh_object: bpy.types.Object) -> list[list[tuple[int, float]]]:
+    matrix = mesh_object.matrix_world
+    vertices = mesh_object.data.vertices
+    adjacency: list[dict[int, float]] = [dict() for _vertex in vertices]
+
+    def add_edge(a: int, b: int) -> None:
+        if a == b:
+            return
+        distance = (matrix @ vertices[a].co - matrix @ vertices[b].co).length
+        if distance <= 1e-12:
+            return
+        previous = adjacency[a].get(b)
+        if previous is None or distance < previous:
+            adjacency[a][b] = distance
+            adjacency[b][a] = distance
+
+    for polygon in mesh_object.data.polygons:
+        indices = list(polygon.vertices)
+        if len(indices) < 2:
+            continue
+        for index, vertex_index in enumerate(indices):
+            add_edge(vertex_index, indices[(index + 1) % len(indices)])
+
+    return [list(neighbours.items()) for neighbours in adjacency]
+
+
+def nearest_vertex_indices(mesh_object: bpy.types.Object, points: list[Vector]) -> list[int]:
+    matrix = mesh_object.matrix_world
+    world_vertices = [matrix @ vertex.co for vertex in mesh_object.data.vertices]
+    result: list[int] = []
+    for point in points:
+        if not world_vertices:
+            break
+        result.append(
+            min(
+                range(len(world_vertices)),
+                key=lambda index: (world_vertices[index] - point).length_squared,
+            )
+        )
+    return sorted(set(result))
+
+
+def multi_source_dijkstra(
+    adjacency: list[list[tuple[int, float]]],
+    sources: list[int],
+) -> list[float]:
+    distances = [float("inf")] * len(adjacency)
+    queue: list[tuple[float, int]] = []
+    for source in sources:
+        if 0 <= source < len(distances) and distances[source] > 0.0:
+            distances[source] = 0.0
+            heapq.heappush(queue, (0.0, source))
+
+    while queue:
+        current_distance, vertex_index = heapq.heappop(queue)
+        if current_distance != distances[vertex_index]:
+            continue
+        for neighbour, edge_length in adjacency[vertex_index]:
+            candidate = current_distance + edge_length
+            if candidate < distances[neighbour]:
+                distances[neighbour] = candidate
+                heapq.heappush(queue, (candidate, neighbour))
+    return distances
+
+
+def segment_sample_points(
+    segments: dict[str, tuple[Vector, Vector, float]],
+    bone_names: list[str],
+) -> list[Vector]:
+    points: list[Vector] = []
+    for bone_name in bone_names:
+        if bone_name not in segments:
+            continue
+        head, tail, _length = segments[bone_name]
+        points.extend([head, (head + tail) * 0.5, tail])
+    return points
+
+
+def build_influence_regions(
+    mesh_object: bpy.types.Object,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> dict[str, list[float]]:
+    adjacency = mesh_graph_adjacency(mesh_object)
+    region_chains = {
+        "right_arm": ["upper_arm_right", "elbow_right", "wrist_right", "hand_right"],
+        "left_arm": ["upper_arm_left", "elbow_left", "wrist_left", "hand_left"],
+        "right_leg": ["hip_right", "knee_right", "ankle_right", "foot_right"],
+        "left_leg": ["hip_left", "knee_left", "ankle_left", "foot_left"],
+        "torso": ["spine", "shoulder_right", "shoulder_left", "hip_right", "hip_left"],
+    }
+    distances: dict[str, list[float]] = {}
+    for region, chain in region_chains.items():
+        sources = nearest_vertex_indices(mesh_object, segment_sample_points(segments, chain))
+        distances[region] = multi_source_dijkstra(adjacency, sources)
+    return distances
+
+
+def preferred_influence_region(
+    point: Vector,
+    vertex_index: int,
+    region_distances: dict[str, list[float]],
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> str:
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    height_scale = body_height_scale(segments)
+    center_band = 0.035 * height_scale
+
+    spine = segments.get("spine")
+    hip_z = spine[0].z if spine is not None else point.z
+    shoulder_z = spine[1].z if spine is not None else point.z
+    torso_top = shoulder_z + 0.08 * height_scale
+
+    if point.z > torso_top:
+        return "torso"
+    if abs(point.x - center_x) <= center_band and point.z >= hip_z:
+        return "torso"
+
+    side = "right" if signed_side_value(point, center_x, right_sign) > 0.0 else "left"
+    side_arm = f"{side}_arm"
+    side_leg = f"{side}_leg"
+    torso_distance = region_distances["torso"][vertex_index]
+    arm_distance = region_distances[side_arm][vertex_index]
+    leg_distance = region_distances[side_leg][vertex_index]
+
+    if point.z >= hip_z + 0.16 * max(shoulder_z - hip_z, 0.3):
+        if arm_distance < torso_distance * 0.90:
+            return side_arm
+        return "torso"
+
+    if leg_distance < torso_distance * 1.05:
+        return side_leg
+    return "torso"
+
+
+def allowed_bones_for_region(region: str) -> set[str]:
+    return {
+        "right_arm": {
+            "shoulder_right",
+            "upper_arm_right",
+            "elbow_right",
+            "wrist_right",
+            "hand_right",
+        },
+        "left_arm": {
+            "shoulder_left",
+            "upper_arm_left",
+            "elbow_left",
+            "wrist_left",
+            "hand_left",
+        },
+        "right_leg": {"hip_right", "knee_right", "ankle_right", "foot_right"},
+        "left_leg": {"hip_left", "knee_left", "ankle_left", "foot_left"},
+        "torso": {
+            "spine",
+            "shoulder_right",
+            "shoulder_left",
+            "hip_right",
+            "hip_left",
+        },
+    }[region]
+
+
+def fallback_region_weights(
+    point: Vector,
+    allowed_bones: set[str],
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]]:
+    scored: list[tuple[str, float]] = []
+    for bone_name in allowed_bones:
+        if bone_name not in segments:
+            continue
+        head, tail, length = segments[bone_name]
+        distance = point_to_segment_distance(point, head, tail)
+        radius = max(0.04, length * 0.65)
+        scored.append((bone_name, math.exp(-((distance / radius) ** 2))))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    top = scored[:4]
+    total = sum(weight for _bone_name, weight in top)
+    if total <= 1e-8:
+        return [("spine", 1.0)] if "spine" in allowed_bones else []
+    return [(bone_name, weight / total) for bone_name, weight in top]
+
+
+def cleanup_weights_with_influence_masks(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+) -> None:
+    segments = deform_bone_segments(armature_object)
+    region_distances = build_influence_regions(mesh_object, segments)
+    group_map = {
+        bone_name: mesh_object.vertex_groups.get(bone_name)
+        for bone_name in BONE_NAMES
+        if mesh_object.vertex_groups.get(bone_name) is not None
+    }
+    if not group_map:
+        return
+
+    for vertex in mesh_object.data.vertices:
+        point = mesh_object.matrix_world @ vertex.co
+        region = preferred_influence_region(point, vertex.index, region_distances, segments)
+        allowed = allowed_bones_for_region(region)
+        current: list[tuple[str, float]] = []
+        for group_ref in vertex.groups:
+            group = mesh_object.vertex_groups[group_ref.group]
+            if group.name in allowed and group.name in group_map and group_ref.weight > 1e-5:
+                current.append((group.name, group_ref.weight))
+
+        if not current:
+            current = fallback_region_weights(point, allowed, segments)
+
+        total = sum(weight for _bone_name, weight in current)
+        normalized = (
+            [(bone_name, weight / total) for bone_name, weight in current if total > 1e-8]
+            if total > 1e-8
+            else []
+        )
+
+        for group in group_map.values():
+            try:
+                group.remove([vertex.index])
+            except RuntimeError:
+                pass
+        for bone_name, weight in normalized:
+            if bone_name in group_map:
+                group_map[bone_name].add([vertex.index], weight, "REPLACE")
+
+
 def weight_stats(mesh_object: bpy.types.Object) -> tuple[int, int, float]:
     deform_group_names = {group.name for group in mesh_object.vertex_groups if group.name in BONE_NAMES}
     weighted_vertices = 0
@@ -1327,15 +1556,18 @@ def parent_with_legacy_weights(mesh_object: bpy.types.Object, armature_object: b
         bpy.ops.object.parent_set(type="ARMATURE_AUTO")
         weighted_vertices, total_vertices, _avg_influences = weight_stats(mesh_object)
         if total_vertices and (weighted_vertices / total_vertices) >= 0.98:
+            cleanup_weights_with_influence_masks(mesh_object, armature_object)
             rebalance_hand_weights(mesh_object, armature_object)
-            return "automatic_plus_hand_rebalance"
+            return "automatic_plus_region_masks_plus_hand_rebalance"
         method = assign_distance_weights(mesh_object, armature_object)
+        cleanup_weights_with_influence_masks(mesh_object, armature_object)
         rebalance_hand_weights(mesh_object, armature_object)
-        return f"{method}_plus_hand_rebalance"
+        return f"{method}_plus_region_masks_plus_hand_rebalance"
     except RuntimeError:
         method = assign_distance_weights(mesh_object, armature_object)
+        cleanup_weights_with_influence_masks(mesh_object, armature_object)
         rebalance_hand_weights(mesh_object, armature_object)
-        return f"{method}_plus_hand_rebalance"
+        return f"{method}_plus_region_masks_plus_hand_rebalance"
 
 
 def parent_with_weights(
@@ -1354,8 +1586,9 @@ def parent_with_weights(
                 smpl_fit_path,
                 smpl_model_path,
             )
+            cleanup_weights_with_influence_masks(mesh_object, armature_object)
             rebalance_hand_weights(mesh_object, armature_object)
-            return f"{method}_plus_hand_rebalance"
+            return f"{method}_plus_region_masks_plus_hand_rebalance"
         except Exception as exc:  # noqa: BLE001
             if weight_method == "smpl":
                 raise
