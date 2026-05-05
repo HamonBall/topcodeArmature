@@ -153,6 +153,11 @@ def parse_args() -> argparse.Namespace:
         default="auto",
         help="auto uses cached SMPL weights when available, otherwise legacy weighting.",
     )
+    parser.add_argument(
+        "--enable-ik-controls",
+        action="store_true",
+        help="Create IK target controls. Disabled by default so limb bones behave like a direct FK doll rig.",
+    )
     return parser.parse_args(blender_args())
 
 
@@ -1142,7 +1147,7 @@ def build_influence_regions(
         "left_arm": ["upper_arm_left", "elbow_left", "wrist_left", "hand_left"],
         "right_leg": ["hip_right", "knee_right", "ankle_right", "foot_right"],
         "left_leg": ["hip_left", "knee_left", "ankle_left", "foot_left"],
-        "torso": ["spine", "shoulder_right", "shoulder_left", "hip_right", "hip_left"],
+        "torso": ["spine", "shoulder_right", "shoulder_left"],
     }
     distances: dict[str, list[float]] = {}
     for region, chain in region_chains.items():
@@ -1166,25 +1171,31 @@ def preferred_influence_region(
     hip_z = spine[0].z if spine is not None else point.z
     shoulder_z = spine[1].z if spine is not None else point.z
     torso_top = shoulder_z + 0.08 * height_scale
+    upper_body_split = hip_z + 0.16 * max(shoulder_z - hip_z, 0.3)
 
     if point.z > torso_top:
-        return "torso"
-    if abs(point.x - center_x) <= center_band and point.z >= hip_z:
         return "torso"
 
     side = "right" if signed_side_value(point, center_x, right_sign) > 0.0 else "left"
     side_arm = f"{side}_arm"
     side_leg = f"{side}_leg"
+    right_leg_distance = region_distances["right_leg"][vertex_index]
+    left_leg_distance = region_distances["left_leg"][vertex_index]
     torso_distance = region_distances["torso"][vertex_index]
     arm_distance = region_distances[side_arm][vertex_index]
     leg_distance = region_distances[side_leg][vertex_index]
 
-    if point.z >= hip_z + 0.16 * max(shoulder_z - hip_z, 0.3):
+    if abs(point.x - center_x) <= center_band:
+        if point.z < upper_body_split:
+            return "right_leg" if right_leg_distance <= left_leg_distance else "left_leg"
+        return "torso"
+
+    if point.z >= upper_body_split:
         if arm_distance < torso_distance * 0.90:
             return side_arm
         return "torso"
 
-    if leg_distance < torso_distance * 1.05:
+    if leg_distance < torso_distance * 1.45:
         return side_leg
     return "torso"
 
@@ -1510,10 +1521,18 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
 
 def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> None:
     segments = deform_bone_segments(armature_object)
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    group_map = {
+        bone_name: mesh_object.vertex_groups.get(bone_name)
+        for bone_name in BONE_NAMES
+        if mesh_object.vertex_groups.get(bone_name) is not None
+    }
     for side in ("right", "left"):
         hand_name = f"hand_{side}"
         wrist_name = f"wrist_{side}"
         elbow_name = f"elbow_{side}"
+        side_sign = 1.0 if side == "right" else -1.0
         if hand_name not in segments or wrist_name not in segments:
             continue
 
@@ -1531,19 +1550,25 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
+            if side_sign * signed_side_value(point, center_x, right_sign) < -0.02:
+                continue
             along_hand = (point - hand_start).dot(hand_axis)
             hand_distance = point_to_segment_distance(point, hand_start, hand_end)
-            if along_hand < 0.15 * hand_length:
+            if along_hand < -0.10 * hand_length:
                 continue
-            if hand_distance > max(0.06, hand_length * 1.6):
+            if hand_distance > max(0.12, hand_length * 3.0):
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
-            # lag behind the hand transform.
-            hand_group.add([vertex.index], 0.85, "REPLACE")
-            wrist_group.add([vertex.index], 0.12, "REPLACE")
-            if elbow_group is not None:
-                elbow_group.add([vertex.index], 0.03, "REPLACE")
+            # lag behind the hand transform. Remove previous deform weights
+            # first; otherwise old arm/torso weights keep pulling fingers back.
+            for group in group_map.values():
+                try:
+                    group.remove([vertex.index])
+                except RuntimeError:
+                    pass
+            hand_group.add([vertex.index], 0.90, "REPLACE")
+            wrist_group.add([vertex.index], 0.10, "REPLACE")
 
 
 def parent_with_legacy_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
@@ -1642,6 +1667,7 @@ def process_avatar(
     smpl_fit_cache_dir: Path,
     smpl_model_path: Path,
     weight_method: str,
+    enable_ik_controls: bool,
 ) -> dict[str, str]:
     clear_scene()
     markers = parse_obj_topcodes(obj_path)
@@ -1651,7 +1677,7 @@ def process_avatar(
     topcodes = topcodes_from_markers(markers, vertices)
     landmarks = derive_landmarks(vertices, bvh, topcodes)
     armature_object = create_armature(obj_path.stem, landmarks)
-    control_count = add_doll_ik_controls(armature_object)
+    control_count = add_doll_ik_controls(armature_object) if enable_ik_controls else 0
     weight_method_used = parent_with_weights(
         mesh_object,
         armature_object,
@@ -1737,6 +1763,7 @@ def main() -> int:
                 smpl_fit_cache_dir,
                 smpl_model_path,
                 args.weight_method,
+                args.enable_ik_controls,
             )
             print(f"[rig] Saved {row['output_path']}")
         except Exception as exc:  # noqa: BLE001
