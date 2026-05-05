@@ -158,6 +158,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Create IK target controls. Disabled by default so limb bones behave like a direct FK doll rig.",
     )
+    parser.add_argument(
+        "--weight-style",
+        choices=("doll", "smooth"),
+        default="doll",
+        help="doll assigns one dominant deform bone per vertex after region cleanup; smooth preserves blended weights.",
+    )
     return parser.parse_args(blender_args())
 
 
@@ -1252,6 +1258,7 @@ def fallback_region_weights(
 def cleanup_weights_with_influence_masks(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
+    weight_style: str,
 ) -> None:
     segments = deform_bone_segments(armature_object)
     region_distances = build_influence_regions(mesh_object, segments)
@@ -1275,6 +1282,9 @@ def cleanup_weights_with_influence_masks(
 
         if not current:
             current = fallback_region_weights(point, allowed, segments)
+
+        if weight_style == "doll" and current:
+            current = [max(current, key=lambda item: item[1])]
 
         total = sum(weight for _bone_name, weight in current)
         normalized = (
@@ -1571,7 +1581,11 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             wrist_group.add([vertex.index], 0.10, "REPLACE")
 
 
-def parent_with_legacy_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
+def parent_with_legacy_weights(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    weight_style: str,
+) -> str:
     bpy.ops.object.select_all(action="DESELECT")
     mesh_object.select_set(True)
     armature_object.select_set(True)
@@ -1581,18 +1595,18 @@ def parent_with_legacy_weights(mesh_object: bpy.types.Object, armature_object: b
         bpy.ops.object.parent_set(type="ARMATURE_AUTO")
         weighted_vertices, total_vertices, _avg_influences = weight_stats(mesh_object)
         if total_vertices and (weighted_vertices / total_vertices) >= 0.98:
-            cleanup_weights_with_influence_masks(mesh_object, armature_object)
+            cleanup_weights_with_influence_masks(mesh_object, armature_object, weight_style)
             rebalance_hand_weights(mesh_object, armature_object)
-            return "automatic_plus_region_masks_plus_hand_rebalance"
+            return f"automatic_plus_{weight_style}_region_masks_plus_hand_rebalance"
         method = assign_distance_weights(mesh_object, armature_object)
-        cleanup_weights_with_influence_masks(mesh_object, armature_object)
+        cleanup_weights_with_influence_masks(mesh_object, armature_object, weight_style)
         rebalance_hand_weights(mesh_object, armature_object)
-        return f"{method}_plus_region_masks_plus_hand_rebalance"
+        return f"{method}_plus_{weight_style}_region_masks_plus_hand_rebalance"
     except RuntimeError:
         method = assign_distance_weights(mesh_object, armature_object)
-        cleanup_weights_with_influence_masks(mesh_object, armature_object)
+        cleanup_weights_with_influence_masks(mesh_object, armature_object, weight_style)
         rebalance_hand_weights(mesh_object, armature_object)
-        return f"{method}_plus_region_masks_plus_hand_rebalance"
+        return f"{method}_plus_{weight_style}_region_masks_plus_hand_rebalance"
 
 
 def parent_with_weights(
@@ -1602,6 +1616,7 @@ def parent_with_weights(
     weight_method: str,
     smpl_fit_path: Path,
     smpl_model_path: Path,
+    weight_style: str,
 ) -> str:
     if weight_method in ("auto", "smpl") and smpl_fit_path.exists():
         try:
@@ -1611,15 +1626,15 @@ def parent_with_weights(
                 smpl_fit_path,
                 smpl_model_path,
             )
-            cleanup_weights_with_influence_masks(mesh_object, armature_object)
+            cleanup_weights_with_influence_masks(mesh_object, armature_object, weight_style)
             rebalance_hand_weights(mesh_object, armature_object)
-            return f"{method}_plus_region_masks_plus_hand_rebalance"
+            return f"{method}_plus_{weight_style}_region_masks_plus_hand_rebalance"
         except Exception as exc:  # noqa: BLE001
             if weight_method == "smpl":
                 raise
             print(f"[weights] SMPL transfer failed for {mesh_object.name}: {exc}")
 
-    return parent_with_legacy_weights(mesh_object, armature_object)
+    return parent_with_legacy_weights(mesh_object, armature_object, weight_style)
 
 
 def attach_topcodes(mesh_object: bpy.types.Object, topcodes: dict[int, Vector]) -> None:
@@ -1668,6 +1683,7 @@ def process_avatar(
     smpl_model_path: Path,
     weight_method: str,
     enable_ik_controls: bool,
+    weight_style: str,
 ) -> dict[str, str]:
     clear_scene()
     markers = parse_obj_topcodes(obj_path)
@@ -1684,6 +1700,7 @@ def process_avatar(
         weight_method=weight_method,
         smpl_fit_path=smpl_fit_cache_dir / f"{obj_path.stem}.npz",
         smpl_model_path=smpl_model_path,
+        weight_style=weight_style,
     )
     attach_topcodes(mesh_object, topcodes)
 
@@ -1764,6 +1781,7 @@ def main() -> int:
                 smpl_model_path,
                 args.weight_method,
                 args.enable_ik_controls,
+                args.weight_style,
             )
             print(f"[rig] Saved {row['output_path']}")
         except Exception as exc:  # noqa: BLE001
