@@ -76,8 +76,8 @@ SMPL_TO_RIG_BONES = {
     0: "spine",  # pelvis/root
     # SMPL's named right side is negative X, but this rig's right side is
     # positive X. Swap lateral SMPL sides when copying weights to rig groups.
-    1: "hip_right",
-    2: "hip_left",
+    1: "knee_right",
+    2: "knee_left",
     3: "spine",
     4: "knee_right",
     5: "knee_left",
@@ -568,7 +568,7 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
     add_bone("spine", landmarks["hip_center"], landmarks["spine_head"], None)
 
     add_bone("hip_right", landmarks["hip_center"], landmarks["hip_right"], "spine")
-    add_bone("knee_right", landmarks["hip_right"], landmarks["knee_right"], "hip_right")
+    add_bone("knee_right", landmarks["hip_right"], landmarks["knee_right"], "spine")
     add_bone(
         "ankle_right",
         landmarks["knee_right"],
@@ -583,7 +583,7 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
     )
 
     add_bone("hip_left", landmarks["hip_center"], landmarks["hip_left"], "spine")
-    add_bone("knee_left", landmarks["hip_left"], landmarks["knee_left"], "hip_left")
+    add_bone("knee_left", landmarks["hip_left"], landmarks["knee_left"], "spine")
     add_bone(
         "ankle_left",
         landmarks["knee_left"],
@@ -607,7 +607,7 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
         "upper_arm_right",
         landmarks["shoulder_right"],
         landmarks["upper_arm_right"],
-        "shoulder_right",
+        "spine",
     )
     add_bone(
         "elbow_right",
@@ -638,7 +638,7 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
         "upper_arm_left",
         landmarks["shoulder_left"],
         landmarks["upper_arm_left"],
-        "shoulder_left",
+        "spine",
     )
     add_bone(
         "elbow_left",
@@ -660,8 +660,8 @@ def create_armature(name: str, landmarks: dict[str, Vector]) -> bpy.types.Object
     )
 
     bpy.ops.object.mode_set(mode="OBJECT")
-    for shoulder_name in ("shoulder_right", "shoulder_left"):
-        bone = armature_data.bones.get(shoulder_name)
+    for helper_name in ("shoulder_right", "shoulder_left", "hip_right", "hip_left"):
+        bone = armature_data.bones.get(helper_name)
         if bone is not None:
             bone.use_deform = False
     armature_object.select_set(False)
@@ -1015,8 +1015,8 @@ def candidate_bones_for_vertex(
 
     right_arm = ["upper_arm_right", "elbow_right", "wrist_right", "hand_right"]
     left_arm = ["upper_arm_left", "elbow_left", "wrist_left", "hand_left"]
-    right_leg = ["hip_right", "knee_right", "ankle_right", "foot_right"]
-    left_leg = ["hip_left", "knee_left", "ankle_left", "foot_left"]
+    right_leg = ["knee_right", "ankle_right", "foot_right"]
+    left_leg = ["knee_left", "ankle_left", "foot_left"]
 
     spine = segments.get("spine")
     hip_z = spine[0].z if spine is not None else point.z
@@ -1024,12 +1024,12 @@ def candidate_bones_for_vertex(
     upper_body_split = hip_z + 0.18 * max(shoulder_z - hip_z, 0.3)
 
     if abs(point.x - center_x) <= center_band:
-        return ["spine", "shoulder_right", "shoulder_left", "hip_right", "hip_left"]
+        return ["spine"]
 
     side = "right" if signed_side_value(point, center_x, right_sign) > 0.0 else "left"
     arm_bones = right_arm if side == "right" else left_arm
     leg_bones = right_leg if side == "right" else left_leg
-    torso_bones = ["spine", f"shoulder_{side}", f"hip_{side}"]
+    torso_bones = ["spine"]
 
     arm_distance = chain_distance(point, segments, arm_bones)
     leg_distance = chain_distance(point, segments, leg_bones)
@@ -1061,7 +1061,7 @@ def candidate_bones_for_vertex(
             return leg_bones[1:]
         if projections.get(leg_bones[0], -1.0) > 0.10 * hip_len:
             return leg_bones[:2]
-        return leg_bones[:2] + ["spine"]
+        return [leg_bones[0], "spine"]
 
     if arm_distance < torso_distance * 0.70:
         return [f"upper_arm_{side}", f"elbow_{side}"]
@@ -1154,8 +1154,8 @@ def build_influence_regions(
     region_chains = {
         "right_arm": ["upper_arm_right", "elbow_right", "wrist_right", "hand_right"],
         "left_arm": ["upper_arm_left", "elbow_left", "wrist_left", "hand_left"],
-        "right_leg": ["hip_right", "knee_right", "ankle_right", "foot_right"],
-        "left_leg": ["hip_left", "knee_left", "ankle_left", "foot_left"],
+        "right_leg": ["knee_right", "ankle_right", "foot_right"],
+        "left_leg": ["knee_left", "ankle_left", "foot_left"],
         "torso": ["spine", "shoulder_right", "shoulder_left"],
     }
     distances: dict[str, list[float]] = {}
@@ -1241,12 +1241,10 @@ def allowed_bones_for_region(region: str) -> set[str]:
             "wrist_left",
             "hand_left",
         },
-        "right_leg": {"hip_right", "knee_right", "ankle_right", "foot_right"},
-        "left_leg": {"hip_left", "knee_left", "ankle_left", "foot_left"},
+        "right_leg": {"knee_right", "ankle_right", "foot_right"},
+        "left_leg": {"knee_left", "ankle_left", "foot_left"},
         "torso": {
             "spine",
-            "hip_right",
-            "hip_left",
         },
     }[region]
 
@@ -1281,18 +1279,23 @@ def filter_terminal_weights(
         return weights
 
     height_scale = body_height_scale(segments)
-    spine = segments.get("spine")
-    hip_z = spine[0].z if spine is not None else -float("inf")
     filtered: list[tuple[str, float]] = []
     for bone_name, weight in weights:
         if bone_name.startswith("hand_"):
-            if point.z < hip_z + 0.20 * height_scale:
-                continue
             if bone_name not in segments:
                 continue
             head, tail, length = segments[bone_name]
-            hand_radius = max(0.08, length * 2.0, 0.045 * height_scale)
+            hand_radius = max(0.065, length * 3.0, 0.04 * height_scale)
             if point_to_segment_distance(point, head, tail) > hand_radius:
+                continue
+        if bone_name.startswith("ankle_"):
+            if bone_name not in segments:
+                continue
+            head, tail, length = segments[bone_name]
+            projection, segment_length = segment_axis_projection(point, head, tail)
+            if projection < -0.02 * segment_length:
+                continue
+            if point.z > head.z + 0.035 * height_scale:
                 continue
         filtered.append((bone_name, weight))
     return filtered
@@ -1307,9 +1310,8 @@ def hip_root_transition_weights(
         return None
 
     side = "right" if region == "right_leg" else "left"
-    hip_name = f"hip_{side}"
     knee_name = f"knee_{side}"
-    if "spine" not in segments or hip_name not in segments or knee_name not in segments:
+    if "spine" not in segments or knee_name not in segments:
         return None
 
     center_x = body_center_x(segments)
@@ -1320,17 +1322,12 @@ def hip_root_transition_weights(
     hip_z = spine_head.z
     lateral = sign * signed_side_value(point, center_x, right_sign)
 
-    hip_head, hip_tail, _hip_length = segments[hip_name]
     knee_head, knee_tail, _knee_length = segments[knee_name]
-    hip_lateral = max(
-        sign * signed_side_value(hip_head, center_x, right_sign),
-        sign * signed_side_value(hip_tail, center_x, right_sign),
-    )
     knee_lateral = max(
         sign * signed_side_value(knee_head, center_x, right_sign),
         sign * signed_side_value(knee_tail, center_x, right_sign),
     )
-    leg_lateral = max(hip_lateral, knee_lateral, 0.03 * height_scale)
+    leg_lateral = max(knee_lateral, 0.03 * height_scale)
 
     # Keep the narrow crotch seam on the torso, but let the side thigh root
     # blend into hip/knee. This follows the stronger leg behavior from the
@@ -1343,13 +1340,12 @@ def hip_root_transition_weights(
     if point.z > z_top or point.z < z_bottom:
         return None
 
-    if abs(point.y - hip_head.y) > 0.14 * height_scale:
+    if abs(point.y - knee_head.y) > 0.14 * height_scale:
         return None
 
     d_spine = point_to_segment_distance(point, spine_head, spine_tail)
-    d_hip = point_to_segment_distance(point, hip_head, hip_tail)
     d_knee = point_to_segment_distance(point, knee_head, knee_tail)
-    if d_hip > 0.45 * height_scale:
+    if d_knee > 0.45 * height_scale:
         return None
 
     z_alpha = max(0.0, min(1.0, (z_top - point.z) / max(z_top - z_bottom, 1e-6)))
@@ -1360,17 +1356,11 @@ def hip_root_transition_weights(
     spine_cap = 0.10 * max(0.0, 1.0 - lateral_alpha) * max(0.0, 0.50 - z_alpha) / 0.50
     spine_cap = max(0.0, min(0.10, spine_cap))
 
-    hip_bias = (1.20 + 0.45 * (1.0 - z_alpha)) / max(d_hip, 1e-5)
     knee_bias = (1.00 + 0.55 * z_alpha) / max(d_knee, 1e-5)
-    leg_total = 1.0 - spine_cap
-    bias_total = hip_bias + knee_bias
-    if bias_total <= 1e-8:
-        return None
 
     weights = [
         ("spine", spine_cap),
-        (hip_name, leg_total * hip_bias / bias_total),
-        (knee_name, leg_total * knee_bias / bias_total),
+        (knee_name, 1.0 - spine_cap),
     ]
     total = sum(weight for _bone_name, weight in weights)
     if total <= 1e-8:
@@ -1390,7 +1380,6 @@ def distal_leg_override_weights(
     ankle_name = f"ankle_{side}"
     foot_name = f"foot_{side}"
     knee_name = f"knee_{side}"
-    hip_name = f"hip_{side}"
     if ankle_name not in segments or foot_name not in segments or knee_name not in segments:
         return None
 
@@ -1420,16 +1409,11 @@ def distal_leg_override_weights(
     # support. Keep this region away from hip ownership.
     if (
         d_ankle <= ankle_radius
-        and ankle_projection >= -0.15 * ankle_segment_length
+        and 0.04 * ankle_segment_length <= ankle_projection <= 1.12 * ankle_segment_length
+        and point.z <= knee_head.z + 0.035 * height_scale
         and d_ankle <= d_knee * 1.15
     ):
         return [(ankle_name, 0.82), (knee_name, 0.18)]
-
-    if hip_name in segments:
-        hip_head, hip_tail, _hip_length = segments[hip_name]
-        d_hip = point_to_segment_distance(point, hip_head, hip_tail)
-        if d_ankle <= ankle_radius * 1.4 and d_hip < d_ankle:
-            return [(ankle_name, 0.75), (knee_name, 0.25)]
 
     return None
 
@@ -1474,6 +1458,12 @@ def cleanup_weights_with_influence_masks(
                 {bone_name for bone_name in allowed if not bone_name.startswith("hand_")},
                 segments,
             )
+            current = filter_terminal_weights(point, current, segments)
+        if not current:
+            fallback_bone = "spine"
+            if region in ("right_leg", "left_leg"):
+                fallback_bone = f"knee_{'right' if region == 'right_leg' else 'left'}"
+            current = [(fallback_bone, 1.0)] if fallback_bone in segments else []
 
         if weight_style == "doll" and current and not hip_transition and not distal_leg:
             current = [max(current, key=lambda item: item[1])]
@@ -1737,7 +1727,14 @@ def assign_smpl_transfer_weights(
                 {bone_name for bone_name in allowed if not bone_name.startswith("hand_")},
                 segments,
             )
+            blended = filter_terminal_weights(point, blended, segments)
             reason = reason or "terminal_fallback"
+        if not blended:
+            fallback_bone = "spine"
+            if region in ("right_leg", "left_leg"):
+                fallback_bone = f"knee_{'right' if region == 'right_leg' else 'left'}"
+            blended = [(fallback_bone, 1.0)] if fallback_bone in segments else []
+            reason = reason or "terminal_hard_fallback"
 
         if weight_style == "doll" and blended and not hip_transition and not distal_leg:
             blended = [max(blended, key=lambda item: item[1])]
@@ -1830,11 +1827,9 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
 
 def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> None:
     segments = deform_bone_segments(armature_object)
+    region_distances = build_influence_regions(mesh_object, segments)
     center_x = body_center_x(segments)
     right_sign = rig_side_sign(segments)
-    height_scale = body_height_scale(segments)
-    spine = segments.get("spine")
-    hip_z = spine[0].z if spine is not None else -float("inf")
     group_map = {
         bone_name: mesh_object.vertex_groups.get(bone_name)
         for bone_name in BONE_NAMES
@@ -1862,15 +1857,19 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
-            if point.z < hip_z + 0.18 * height_scale:
+            region = preferred_influence_region(point, vertex.index, region_distances, segments)
+            if region != f"{side}_arm":
                 continue
             if side_sign * signed_side_value(point, center_x, right_sign) < -0.02:
                 continue
             along_hand = (point - hand_start).dot(hand_axis)
             hand_distance = point_to_segment_distance(point, hand_start, hand_end)
-            if along_hand < -0.10 * hand_length:
+            wrist_distance = point_to_segment_distance(point, *segments[wrist_name][:2])
+            if along_hand < -0.20 * hand_length:
                 continue
-            if hand_distance > max(0.12, hand_length * 3.0):
+            if hand_distance > max(0.075, hand_length * 3.5):
+                continue
+            if hand_distance > wrist_distance * 1.25 and along_hand < 0.35 * hand_length:
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
