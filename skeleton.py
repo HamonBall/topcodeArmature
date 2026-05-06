@@ -1255,6 +1255,86 @@ def fallback_region_weights(
     return [(bone_name, weight / total) for bone_name, weight in top]
 
 
+def hip_root_transition_weights(
+    point: Vector,
+    region: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]] | None:
+    if region not in ("right_leg", "left_leg"):
+        return None
+
+    side = "right" if region == "right_leg" else "left"
+    hip_name = f"hip_{side}"
+    knee_name = f"knee_{side}"
+    if "spine" not in segments or hip_name not in segments or knee_name not in segments:
+        return None
+
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    sign = 1.0 if side == "right" else -1.0
+    height_scale = body_height_scale(segments)
+    spine_head, spine_tail, _spine_length = segments["spine"]
+    hip_z = spine_head.z
+    lateral = sign * signed_side_value(point, center_x, right_sign)
+
+    hip_head, hip_tail, _hip_length = segments[hip_name]
+    knee_head, knee_tail, _knee_length = segments[knee_name]
+    hip_lateral = max(
+        sign * signed_side_value(hip_head, center_x, right_sign),
+        sign * signed_side_value(hip_tail, center_x, right_sign),
+    )
+    knee_lateral = max(
+        sign * signed_side_value(knee_head, center_x, right_sign),
+        sign * signed_side_value(knee_tail, center_x, right_sign),
+    )
+    leg_lateral = max(hip_lateral, knee_lateral, 0.03 * height_scale)
+
+    # Keep the narrow crotch seam on the torso, but let the side thigh root
+    # blend into hip/knee. This follows the stronger leg behavior from the
+    # alternate skeleton script without copying its full weighting system.
+    if lateral < max(0.012 * height_scale, 0.15 * leg_lateral):
+        return None
+
+    z_top = hip_z + 0.05 * height_scale
+    z_bottom = hip_z - 0.22 * height_scale
+    if point.z > z_top or point.z < z_bottom:
+        return None
+
+    if abs(point.y - hip_head.y) > 0.14 * height_scale:
+        return None
+
+    d_spine = point_to_segment_distance(point, spine_head, spine_tail)
+    d_hip = point_to_segment_distance(point, hip_head, hip_tail)
+    d_knee = point_to_segment_distance(point, knee_head, knee_tail)
+    if d_hip > 0.45 * height_scale:
+        return None
+
+    z_alpha = max(0.0, min(1.0, (z_top - point.z) / max(z_top - z_bottom, 1e-6)))
+    lateral_inner = max(0.0, 0.10 * leg_lateral)
+    lateral_span = max(0.05 * height_scale, leg_lateral - lateral_inner)
+    lateral_alpha = max(0.0, min(1.0, (lateral - lateral_inner) / lateral_span))
+
+    spine_cap = 0.10 * max(0.0, 1.0 - lateral_alpha) * max(0.0, 0.50 - z_alpha) / 0.50
+    spine_cap = max(0.0, min(0.10, spine_cap))
+
+    hip_bias = (1.20 + 0.45 * (1.0 - z_alpha)) / max(d_hip, 1e-5)
+    knee_bias = (1.00 + 0.55 * z_alpha) / max(d_knee, 1e-5)
+    leg_total = 1.0 - spine_cap
+    bias_total = hip_bias + knee_bias
+    if bias_total <= 1e-8:
+        return None
+
+    weights = [
+        ("spine", spine_cap),
+        (hip_name, leg_total * hip_bias / bias_total),
+        (knee_name, leg_total * knee_bias / bias_total),
+    ]
+    total = sum(weight for _bone_name, weight in weights)
+    if total <= 1e-8:
+        return None
+    return [(bone_name, weight / total) for bone_name, weight in weights if weight > 1e-5]
+
+
 def cleanup_weights_with_influence_masks(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
@@ -1275,15 +1355,18 @@ def cleanup_weights_with_influence_masks(
         region = preferred_influence_region(point, vertex.index, region_distances, segments)
         allowed = allowed_bones_for_region(region)
         current: list[tuple[str, float]] = []
+        hip_transition = hip_root_transition_weights(point, region, segments)
         for group_ref in vertex.groups:
             group = mesh_object.vertex_groups[group_ref.group]
             if group.name in allowed and group.name in group_map and group_ref.weight > 1e-5:
                 current.append((group.name, group_ref.weight))
 
-        if not current:
+        if hip_transition:
+            current = hip_transition
+        elif not current:
             current = fallback_region_weights(point, allowed, segments)
 
-        if weight_style == "doll" and current:
+        if weight_style == "doll" and current and not hip_transition:
             current = [max(current, key=lambda item: item[1])]
 
         total = sum(weight for _bone_name, weight in current)
