@@ -1335,6 +1335,62 @@ def hip_root_transition_weights(
     return [(bone_name, weight / total) for bone_name, weight in weights if weight > 1e-5]
 
 
+def distal_leg_override_weights(
+    point: Vector,
+    region: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]] | None:
+    if region not in ("right_leg", "left_leg"):
+        return None
+
+    side = "right" if region == "right_leg" else "left"
+    ankle_name = f"ankle_{side}"
+    foot_name = f"foot_{side}"
+    knee_name = f"knee_{side}"
+    hip_name = f"hip_{side}"
+    if ankle_name not in segments or foot_name not in segments or knee_name not in segments:
+        return None
+
+    height_scale = body_height_scale(segments)
+    knee_head, knee_tail, _knee_length = segments[knee_name]
+    ankle_head, ankle_tail, ankle_length = segments[ankle_name]
+    foot_head, foot_tail, foot_length = segments[foot_name]
+
+    d_foot = point_to_segment_distance(point, foot_head, foot_tail)
+    d_ankle = point_to_segment_distance(point, ankle_head, ankle_tail)
+    d_knee = point_to_segment_distance(point, knee_head, knee_tail)
+    _foot_projection, _foot_segment_length = segment_axis_projection(point, foot_head, foot_tail)
+    ankle_projection, ankle_segment_length = segment_axis_projection(point, ankle_head, ankle_tail)
+
+    foot_radius = max(0.055, foot_length * 3.0, 0.035 * height_scale)
+    ankle_radius = max(0.055, ankle_length * 1.7, 0.035 * height_scale)
+
+    # Foot surfaces should not be owned by the knee. This catches SMPL transfer
+    # and scan-bridge mistakes where a foot movement drags knee/thigh vertices.
+    if (
+        d_foot <= foot_radius
+        and point.z <= max(foot_head.z, foot_tail.z) + 0.08 * height_scale
+    ):
+        return [(foot_name, 0.88), (ankle_name, 0.12)]
+
+    # Lower shin/ankle vertices follow the ankle, with knee only as a hinge
+    # support. Keep this region away from hip ownership.
+    if (
+        d_ankle <= ankle_radius
+        and ankle_projection >= -0.15 * ankle_segment_length
+        and d_ankle <= d_knee * 1.15
+    ):
+        return [(ankle_name, 0.82), (knee_name, 0.18)]
+
+    if hip_name in segments:
+        hip_head, hip_tail, _hip_length = segments[hip_name]
+        d_hip = point_to_segment_distance(point, hip_head, hip_tail)
+        if d_ankle <= ankle_radius * 1.4 and d_hip < d_ankle:
+            return [(ankle_name, 0.75), (knee_name, 0.25)]
+
+    return None
+
+
 def cleanup_weights_with_influence_masks(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
@@ -1356,17 +1412,20 @@ def cleanup_weights_with_influence_masks(
         allowed = allowed_bones_for_region(region)
         current: list[tuple[str, float]] = []
         hip_transition = hip_root_transition_weights(point, region, segments)
+        distal_leg = distal_leg_override_weights(point, region, segments)
         for group_ref in vertex.groups:
             group = mesh_object.vertex_groups[group_ref.group]
             if group.name in allowed and group.name in group_map and group_ref.weight > 1e-5:
                 current.append((group.name, group_ref.weight))
 
-        if hip_transition:
+        if distal_leg:
+            current = distal_leg
+        elif hip_transition:
             current = hip_transition
         elif not current:
             current = fallback_region_weights(point, allowed, segments)
 
-        if weight_style == "doll" and current and not hip_transition:
+        if weight_style == "doll" and current and not hip_transition and not distal_leg:
             current = [max(current, key=lambda item: item[1])]
 
         total = sum(weight for _bone_name, weight in current)
@@ -1577,12 +1636,13 @@ def assign_smpl_transfer_weights(
         region = preferred_influence_region(point, vertex.index, region_distances, segments)
         allowed = allowed_bones_for_region(region)
         hip_transition = hip_root_transition_weights(point, region, segments)
+        distal_leg = distal_leg_override_weights(point, region, segments)
         nearest = smpl_bvh.find_nearest(point)
         raw_blended: list[tuple[str, float]] = []
         reason = ""
         if nearest is None:
             reason = "no_smpl_nearest"
-            blended = hip_transition or fallback_region_weights(point, allowed, segments)
+            blended = distal_leg or hip_transition or fallback_region_weights(point, allowed, segments)
         else:
             nearest_point, _normal, face_index, distance = nearest
             face = smpl_faces[face_index]
@@ -1594,7 +1654,10 @@ def assign_smpl_transfer_weights(
             )
             if distance > max_transfer_distance:
                 reason = "smpl_distance"
-                blended = hip_transition or fallback_region_weights(point, allowed, segments)
+                blended = distal_leg or hip_transition or fallback_region_weights(point, allowed, segments)
+            elif distal_leg:
+                reason = "distal_leg"
+                blended = distal_leg
             elif hip_transition:
                 reason = "hip_transition"
                 blended = hip_transition
@@ -1613,7 +1676,7 @@ def assign_smpl_transfer_weights(
                     if len(filtered) != len(raw_blended):
                         reason = "region_filtered"
 
-        if weight_style == "doll" and blended and not hip_transition:
+        if weight_style == "doll" and blended and not hip_transition and not distal_leg:
             blended = [max(blended, key=lambda item: item[1])]
 
         if reason:
@@ -1706,6 +1769,9 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
     segments = deform_bone_segments(armature_object)
     center_x = body_center_x(segments)
     right_sign = rig_side_sign(segments)
+    height_scale = body_height_scale(segments)
+    spine = segments.get("spine")
+    hip_z = spine[0].z if spine is not None else -float("inf")
     group_map = {
         bone_name: mesh_object.vertex_groups.get(bone_name)
         for bone_name in BONE_NAMES
@@ -1733,6 +1799,8 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
+            if point.z < hip_z + 0.18 * height_scale:
+                continue
             if side_sign * signed_side_value(point, center_x, right_sign) < -0.02:
                 continue
             along_hand = (point - hand_start).dot(hand_axis)
