@@ -1861,7 +1861,7 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             wrist_axis.normalize()
         else:
             wrist_axis = hand_axis.copy()
-        hand_radius = max(0.16, hand_length * 8.0)
+        box_half_width = 0.10
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
@@ -1869,7 +1869,8 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
                 continue
             along_hand = (point - hand_start).dot(hand_axis)
             past_wrist = (point - hand_start).dot(wrist_axis)
-            hand_distance = point_to_segment_distance(point, hand_start, hand_tip)
+            relative_to_hand = point - hand_start
+            lateral_distance = (relative_to_hand - hand_axis * along_hand).length
             wrist_distance = point_to_segment_distance(point, wrist_start, wrist_end)
             in_hand_range = (
                 along_hand >= -0.18 * hand_length
@@ -1878,9 +1879,9 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             )
             if not in_hand_range:
                 continue
-            if hand_distance > hand_radius:
+            if lateral_distance > box_half_width:
                 continue
-            if along_hand < 0.02 * hand_length and hand_distance > wrist_distance * 1.35:
+            if along_hand < 0.02 * hand_length and lateral_distance > wrist_distance * 1.35:
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
