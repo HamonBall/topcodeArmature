@@ -22,13 +22,30 @@ if not defined BLENDER (
 if "%~1"=="" (
   echo Usage:
   echo   scripts\debug_pose_deformation.bat output\armature_smooth\1007A.blend
+  echo   scripts\debug_pose_deformation.bat output\armature_smpl_weights\1007A.blend
   exit /b 1
 )
 
-for %%F in ("%~1") do set "STEM=%%~nF"
+set "BLEND_PATH=%~1"
+if not exist "%BLEND_PATH%" (
+  set "BLEND_PATH=%ROOT%%~1"
+)
+
+if not exist "%BLEND_PATH%" (
+  echo Blend file was not found:
+  echo   "%~1"
+  echo Also tried:
+  echo   "%ROOT%%~1"
+  exit /b 1
+)
+
+for %%F in ("%BLEND_PATH%") do (
+  set "STEM=%%~nF"
+  set "BLEND_PATH=%%~fF"
+)
 
 "%BLENDER%" --background --python "%ROOT%scripts\debug_pose_deformation.py" -- ^
-  --blend "%~1" ^
+  --blend "%BLEND_PATH%" ^
   --output-dir "%ROOT%output\deformation_debug\%STEM%"
 
 endlocal
