@@ -1295,7 +1295,13 @@ def filter_terminal_weights(
             projection, segment_length = segment_axis_projection(point, head, tail)
             if projection < -0.02 * segment_length:
                 continue
-            if point.z > head.z + 0.035 * height_scale:
+            if point.z > tail.z + 0.01:
+                continue
+        if bone_name.startswith("foot_"):
+            if bone_name not in segments:
+                continue
+            head, _tail, _length = segments[bone_name]
+            if point.z > head.z + 0.01:
                 continue
         filtered.append((bone_name, weight))
     return filtered
@@ -1393,24 +1399,22 @@ def distal_leg_override_weights(
     ankle_projection, ankle_segment_length = segment_axis_projection(point, ankle_head, ankle_tail)
 
     ankle_radius = max(0.055, ankle_length * 1.7, 0.035 * height_scale)
+    ankle_z = ankle_tail.z
     front_axis = Vector((0.0, -1.0, 0.0))
     side_axis = Vector((1.0, 0.0, 0.0))
     foot_origin = foot_head
     relative_foot = point - foot_origin
     foot_forward = relative_foot.dot(front_axis)
     foot_side = abs(relative_foot.dot(side_axis))
-    foot_vertical = point.z - min(foot_head.z, foot_tail.z)
     toe_length = max(0.24, 0.15 * height_scale)
     heel_allowance = max(0.16, 0.10 * height_scale)
     foot_half_width = max(0.12, 0.07 * height_scale)
-    foot_height = max(0.16, 0.10 * height_scale)
-
     # Foot surfaces use a local front-facing box from ankle to toe. A radius
     # around the foot bone is too unstable on scans with shoes or flat artifacts.
     if (
         -heel_allowance <= foot_forward <= toe_length
         and foot_side <= foot_half_width
-        and -0.03 * height_scale <= foot_vertical <= foot_height
+        and point.z <= ankle_z + 0.01
     ):
         return [(foot_name, 0.88), (ankle_name, 0.12)]
 
@@ -1419,7 +1423,7 @@ def distal_leg_override_weights(
     if (
         d_ankle <= ankle_radius
         and 0.04 * ankle_segment_length <= ankle_projection <= 1.12 * ankle_segment_length
-        and point.z <= knee_head.z + 0.035 * height_scale
+        and point.z <= ankle_z + 0.01
         and d_ankle <= d_knee * 1.15
     ):
         return [(ankle_name, 0.82), (knee_name, 0.18)]
