@@ -1505,11 +1505,48 @@ def blend_smpl_vertex_weights(
     return [(bone_name, weight / total) for bone_name, weight in top]
 
 
+def write_smpl_transfer_debug(
+    avatar_stem: str,
+    rows: list[dict[str, str]],
+    max_transfer_distance: float,
+) -> None:
+    debug_dir = Path(__file__).resolve().parent / "output" / "smpl_transfer_debug"
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    report_path = debug_dir / f"{avatar_stem}_transfer_debug.csv"
+    with report_path.open("w", newline="", encoding="utf-8") as handle:
+        fieldnames = [
+            "vertex",
+            "region",
+            "reason",
+            "distance_m",
+            "allowed",
+            "raw_smpl",
+            "final",
+            "x",
+            "y",
+            "z",
+        ]
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    summary_path = debug_dir / f"{avatar_stem}_transfer_summary.txt"
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["reason"]] = counts.get(row["reason"], 0) + 1
+    with summary_path.open("w", encoding="utf-8") as handle:
+        handle.write(f"max_transfer_distance_m={max_transfer_distance:.5f}\n")
+        handle.write(f"flagged_vertices={len(rows)}\n")
+        for reason, count in sorted(counts.items()):
+            handle.write(f"{reason}={count}\n")
+
+
 def assign_smpl_transfer_weights(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
     fit_path: Path,
     model_path: Path,
+    weight_style: str,
 ) -> str:
     smpl_vertices = load_smpl_fit_vertices(fit_path)
     smpl_faces = load_smpl_faces(model_path)
@@ -1520,6 +1557,11 @@ def assign_smpl_transfer_weights(
             f"{len(smpl_weights)} weights"
         )
     smpl_bvh, smpl_faces = build_smpl_bvh(smpl_vertices, smpl_faces)
+    segments = deform_bone_segments(armature_object)
+    region_distances = build_influence_regions(mesh_object, segments)
+    height_scale = body_height_scale(segments)
+    max_transfer_distance = max(0.045, 0.035 * height_scale)
+    debug_rows: list[dict[str, str]] = []
 
     group_map = {}
     for bone_name in BONE_NAMES:
@@ -1532,20 +1574,68 @@ def assign_smpl_transfer_weights(
 
     for vertex in mesh_object.data.vertices:
         point = mesh_object.matrix_world @ vertex.co
+        region = preferred_influence_region(point, vertex.index, region_distances, segments)
+        allowed = allowed_bones_for_region(region)
+        hip_transition = hip_root_transition_weights(point, region, segments)
         nearest = smpl_bvh.find_nearest(point)
+        raw_blended: list[tuple[str, float]] = []
+        reason = ""
         if nearest is None:
-            blended = [("spine", 1.0)]
+            reason = "no_smpl_nearest"
+            blended = hip_transition or fallback_region_weights(point, allowed, segments)
         else:
-            nearest_point, _normal, face_index, _distance = nearest
+            nearest_point, _normal, face_index, distance = nearest
             face = smpl_faces[face_index]
             a, b, c = (smpl_vertices[index] for index in face)
             u, v, w = barycentric_weights(nearest_point, a, b, c)
-            blended = blend_smpl_vertex_weights(
+            raw_blended = blend_smpl_vertex_weights(
                 [(face[0], u), (face[1], v), (face[2], w)],
                 smpl_weights,
             )
+            if distance > max_transfer_distance:
+                reason = "smpl_distance"
+                blended = hip_transition or fallback_region_weights(point, allowed, segments)
+            elif hip_transition:
+                reason = "hip_transition"
+                blended = hip_transition
+            else:
+                filtered = [
+                    (bone_name, weight)
+                    for bone_name, weight in raw_blended
+                    if bone_name in allowed
+                ]
+                total = sum(weight for _bone_name, weight in filtered)
+                if total <= 1e-8:
+                    reason = "region_reject"
+                    blended = fallback_region_weights(point, allowed, segments)
+                else:
+                    blended = [(bone_name, weight / total) for bone_name, weight in filtered]
+                    if len(filtered) != len(raw_blended):
+                        reason = "region_filtered"
+
+        if weight_style == "doll" and blended and not hip_transition:
+            blended = [max(blended, key=lambda item: item[1])]
+
+        if reason:
+            debug_rows.append(
+                {
+                    "vertex": str(vertex.index),
+                    "region": region,
+                    "reason": reason,
+                    "distance_m": "" if nearest is None else f"{nearest[3]:.5f}",
+                    "allowed": " ".join(sorted(allowed)),
+                    "raw_smpl": " ".join(f"{bone}:{weight:.3f}" for bone, weight in raw_blended),
+                    "final": " ".join(f"{bone}:{weight:.3f}" for bone, weight in blended),
+                    "x": f"{point.x:.5f}",
+                    "y": f"{point.y:.5f}",
+                    "z": f"{point.z:.5f}",
+                }
+            )
+
         for bone_name, weight in blended:
             group_map[bone_name].add([vertex.index], weight, "REPLACE")
+
+    write_smpl_transfer_debug(fit_path.stem, debug_rows, max_transfer_distance)
 
     modifier = mesh_object.modifiers.get("Armature")
     if modifier is None:
@@ -1708,6 +1798,7 @@ def parent_with_weights(
                 armature_object,
                 smpl_fit_path,
                 smpl_model_path,
+                weight_style,
             )
             cleanup_weights_with_influence_masks(mesh_object, armature_object, weight_style)
             rebalance_hand_weights(mesh_object, armature_object)
