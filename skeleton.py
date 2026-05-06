@@ -1827,7 +1827,6 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
 
 def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> None:
     segments = deform_bone_segments(armature_object)
-    region_distances = build_influence_regions(mesh_object, segments)
     center_x = body_center_x(segments)
     right_sign = rig_side_sign(segments)
     group_map = {
@@ -1849,34 +1848,39 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
         if hand_group is None or wrist_group is None:
             continue
 
-        hand_start, hand_end, hand_length = segments[hand_name]
+        hand_start, hand_midpoint, _hand_bone_length = segments[hand_name]
         wrist_start, wrist_end, wrist_length = segments[wrist_name]
-        hand_axis = hand_end - hand_start
+        hand_tip = hand_start + (hand_midpoint - hand_start) * 2.0
+        hand_axis = hand_tip - hand_start
+        hand_length = hand_axis.length
         if hand_axis.length <= 1e-12:
             continue
         hand_axis.normalize()
         wrist_axis = hand_start - wrist_start
-        if wrist_axis.length <= 1e-12:
-            wrist_axis = hand_axis.copy()
-        else:
+        if wrist_axis.length > 1e-12:
             wrist_axis.normalize()
+        else:
+            wrist_axis = hand_axis.copy()
+        hand_radius = max(0.16, hand_length * 8.0)
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
-            region = preferred_influence_region(point, vertex.index, region_distances, segments)
-            if region != f"{side}_arm":
-                continue
             if side_sign * signed_side_value(point, center_x, right_sign) < -0.02:
                 continue
             along_hand = (point - hand_start).dot(hand_axis)
             past_wrist = (point - hand_start).dot(wrist_axis)
-            hand_distance = point_to_segment_distance(point, hand_start, hand_end)
+            hand_distance = point_to_segment_distance(point, hand_start, hand_tip)
             wrist_distance = point_to_segment_distance(point, wrist_start, wrist_end)
-            if past_wrist < -0.08 * wrist_length and along_hand < -0.20 * hand_length:
+            in_hand_range = (
+                along_hand >= -0.18 * hand_length
+                and along_hand <= 1.15 * hand_length
+                and past_wrist >= -0.08 * max(wrist_length, hand_length)
+            )
+            if not in_hand_range:
                 continue
-            if hand_distance > max(0.095, hand_length * 4.5):
+            if hand_distance > hand_radius:
                 continue
-            if past_wrist < -0.03 * wrist_length and hand_distance > wrist_distance * 1.10:
+            if along_hand < 0.02 * hand_length and hand_distance > wrist_distance * 1.35:
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
@@ -1887,7 +1891,7 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
                     group.remove([vertex.index])
                 except RuntimeError:
                     pass
-            if past_wrist >= 0.10 * wrist_length or along_hand >= 0.05 * hand_length:
+            if along_hand >= 0.02 * hand_length or past_wrist >= 0.0:
                 hand_group.add([vertex.index], 1.0, "REPLACE")
             else:
                 hand_group.add([vertex.index], 0.75, "REPLACE")
