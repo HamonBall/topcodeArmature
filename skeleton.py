@@ -1388,20 +1388,29 @@ def distal_leg_override_weights(
     ankle_head, ankle_tail, ankle_length = segments[ankle_name]
     foot_head, foot_tail, foot_length = segments[foot_name]
 
-    d_foot = point_to_segment_distance(point, foot_head, foot_tail)
     d_ankle = point_to_segment_distance(point, ankle_head, ankle_tail)
     d_knee = point_to_segment_distance(point, knee_head, knee_tail)
-    _foot_projection, _foot_segment_length = segment_axis_projection(point, foot_head, foot_tail)
     ankle_projection, ankle_segment_length = segment_axis_projection(point, ankle_head, ankle_tail)
 
-    foot_radius = max(0.055, foot_length * 3.0, 0.035 * height_scale)
     ankle_radius = max(0.055, ankle_length * 1.7, 0.035 * height_scale)
+    front_axis = Vector((0.0, -1.0, 0.0))
+    side_axis = Vector((1.0, 0.0, 0.0))
+    foot_origin = foot_head
+    relative_foot = point - foot_origin
+    foot_forward = relative_foot.dot(front_axis)
+    foot_side = abs(relative_foot.dot(side_axis))
+    foot_vertical = point.z - min(foot_head.z, foot_tail.z)
+    toe_length = max(0.24, 0.15 * height_scale)
+    heel_allowance = max(0.16, 0.10 * height_scale)
+    foot_half_width = max(0.12, 0.07 * height_scale)
+    foot_height = max(0.16, 0.10 * height_scale)
 
-    # Foot surfaces should not be owned by the knee. This catches SMPL transfer
-    # and scan-bridge mistakes where a foot movement drags knee/thigh vertices.
+    # Foot surfaces use a local front-facing box from ankle to toe. A radius
+    # around the foot bone is too unstable on scans with shoes or flat artifacts.
     if (
-        d_foot <= foot_radius
-        and point.z <= max(foot_head.z, foot_tail.z) + 0.08 * height_scale
+        -heel_allowance <= foot_forward <= toe_length
+        and foot_side <= foot_half_width
+        and -0.03 * height_scale <= foot_vertical <= foot_height
     ):
         return [(foot_name, 0.88), (ankle_name, 0.12)]
 
