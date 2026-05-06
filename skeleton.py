@@ -1850,10 +1850,16 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             continue
 
         hand_start, hand_end, hand_length = segments[hand_name]
+        wrist_start, wrist_end, wrist_length = segments[wrist_name]
         hand_axis = hand_end - hand_start
         if hand_axis.length <= 1e-12:
             continue
         hand_axis.normalize()
+        wrist_axis = hand_start - wrist_start
+        if wrist_axis.length <= 1e-12:
+            wrist_axis = hand_axis.copy()
+        else:
+            wrist_axis.normalize()
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
@@ -1863,13 +1869,14 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             if side_sign * signed_side_value(point, center_x, right_sign) < -0.02:
                 continue
             along_hand = (point - hand_start).dot(hand_axis)
+            past_wrist = (point - hand_start).dot(wrist_axis)
             hand_distance = point_to_segment_distance(point, hand_start, hand_end)
-            wrist_distance = point_to_segment_distance(point, *segments[wrist_name][:2])
-            if along_hand < -0.20 * hand_length:
+            wrist_distance = point_to_segment_distance(point, wrist_start, wrist_end)
+            if past_wrist < -0.08 * wrist_length and along_hand < -0.20 * hand_length:
                 continue
-            if hand_distance > max(0.075, hand_length * 3.5):
+            if hand_distance > max(0.095, hand_length * 4.5):
                 continue
-            if hand_distance > wrist_distance * 1.25 and along_hand < 0.35 * hand_length:
+            if past_wrist < -0.03 * wrist_length and hand_distance > wrist_distance * 1.10:
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
@@ -1880,8 +1887,11 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
                     group.remove([vertex.index])
                 except RuntimeError:
                     pass
-            hand_group.add([vertex.index], 0.90, "REPLACE")
-            wrist_group.add([vertex.index], 0.10, "REPLACE")
+            if past_wrist >= 0.10 * wrist_length or along_hand >= 0.05 * hand_length:
+                hand_group.add([vertex.index], 1.0, "REPLACE")
+            else:
+                hand_group.add([vertex.index], 0.75, "REPLACE")
+                wrist_group.add([vertex.index], 0.25, "REPLACE")
 
 
 def parent_with_legacy_weights(
