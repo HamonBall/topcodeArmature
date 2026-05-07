@@ -1203,19 +1203,18 @@ def preferred_influence_region(
 
     if point.z >= upper_body_split:
         upper_name = f"upper_arm_{side}"
-        elbow_name = f"elbow_{side}"
-        wrist_name = f"wrist_{side}"
-        hand_name = f"hand_{side}"
         side_sign = 1.0 if side == "right" else -1.0
         arm_laterals = [
             side_sign * signed_side_value(point_on_bone, center_x, right_sign)
-            for bone_name in (upper_name, elbow_name, wrist_name, hand_name)
+            for bone_name in (upper_name, f"elbow_{side}", f"wrist_{side}", f"hand_{side}")
             if bone_name in segments
             for point_on_bone in (segments[bone_name][0], segments[bone_name][1])
         ]
         arm_lateral = max([value for value in arm_laterals if value > 0.0], default=0.06 * height_scale)
         point_lateral = side_sign * signed_side_value(point, center_x, right_sign)
         is_lateral_arm_surface = point_lateral > max(0.08 * height_scale, 0.35 * arm_lateral)
+        if arm_ownership_corridor(point, side, segments):
+            return side_arm
         if (
             is_lateral_arm_surface
             and arm_distance < torso_distance * 0.78
@@ -1339,6 +1338,46 @@ def point_in_segment_corridor(
     axis.normalize()
     lateral = (point - start - axis * projection).length
     return lateral <= half_width
+
+
+def arm_ownership_corridor(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> bool:
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    height_scale = body_height_scale(segments)
+    side_factor = 1.0 if side == "right" else -1.0
+    lateral = side_factor * signed_side_value(point, center_x, right_sign)
+    if lateral < max(0.035, 0.020 * height_scale):
+        return False
+
+    upper_name = f"upper_arm_{side}"
+    elbow_name = f"elbow_{side}"
+    wrist_name = f"wrist_{side}"
+    if any(name not in segments for name in (upper_name, elbow_name, wrist_name)):
+        return False
+
+    upper_head, upper_tail, _upper_length = segments[upper_name]
+    elbow_head, elbow_tail, _elbow_length = segments[elbow_name]
+    wrist_head, wrist_tail, _wrist_length = segments[wrist_name]
+    shoulder_width = max(0.115, 0.065 * height_scale)
+    arm_width = max(0.105, 0.060 * height_scale)
+    forearm_width = max(0.095, 0.052 * height_scale)
+
+    # The first two corridors overlap deliberately. This keeps armpit-side
+    # upper-arm vertices in the arm while still rejecting torso patches that
+    # are only graph-connected to the arm through a scan bridge.
+    checks = [
+        (upper_name, upper_head, upper_tail, shoulder_width, 0.10, 0.60),
+        (elbow_name, elbow_head, elbow_tail, arm_width, 0.28, 0.08),
+        (wrist_name, wrist_head, wrist_tail, forearm_width, 0.06, 0.04),
+    ]
+    for _bone_name, start, end, half_width, start_pad, end_pad in checks:
+        if point_in_segment_corridor(point, start, end, half_width, start_pad, end_pad):
+            return True
+    return False
 
 
 def limb_subdivision_weights(
@@ -1721,7 +1760,11 @@ def deterministic_vertex_weights(
     region = preferred_influence_region(point, vertex_index, region_distances, segments)
     if region in ("right_arm", "left_arm"):
         side = "right" if region == "right_arm" else "left"
-        weights = deterministic_arm_weights(point, side, segments, weight_style)
+        if not arm_ownership_corridor(point, side, segments):
+            weights = [("spine", 1.0)]
+            region = "torso"
+        else:
+            weights = deterministic_arm_weights(point, side, segments, weight_style)
     elif region in ("right_leg", "left_leg"):
         side = "right" if region == "right_leg" else "left"
         weights = deterministic_leg_weights(point, side, segments, weight_style)
