@@ -1162,6 +1162,7 @@ def preferred_influence_region(
     vertex_index: int,
     region_distances: dict[str, list[float]],
     segments: dict[str, tuple[Vector, Vector, float]],
+    topcodes: dict[int, Vector] | None = None,
 ) -> str:
     center_x = body_center_x(segments)
     right_sign = rig_side_sign(segments)
@@ -1213,7 +1214,7 @@ def preferred_influence_region(
         arm_lateral = max([value for value in arm_laterals if value > 0.0], default=0.06 * height_scale)
         point_lateral = side_sign * signed_side_value(point, center_x, right_sign)
         is_lateral_arm_surface = point_lateral > max(0.08 * height_scale, 0.35 * arm_lateral)
-        if arm_ownership_corridor(point, side, segments):
+        if arm_ownership_corridor(point, side, segments, topcodes):
             return side_arm
         if (
             is_lateral_arm_surface
@@ -1340,10 +1341,49 @@ def point_in_segment_corridor(
     return lateral <= half_width
 
 
+def armpit_plane_allows_arm(
+    point: Vector,
+    side: str,
+    topcodes: dict[int, Vector] | None,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> bool:
+    if topcodes is None:
+        return True
+
+    if side == "right":
+        required = (61, 87, 91)
+        upper_name = "upper_arm_right"
+    else:
+        required = (79, 93, 103)
+        upper_name = "upper_arm_left"
+    if any(code not in topcodes for code in required) or upper_name not in segments:
+        return True
+
+    shoulder = topcodes[required[0]]
+    fold_front = topcodes[required[1]]
+    fold_back = topcodes[required[2]]
+    fold_axis = fold_back - fold_front
+    shoulder_axis = shoulder - fold_front
+    normal = fold_axis.cross(shoulder_axis)
+    if normal.length <= 1e-8:
+        return True
+    normal.normalize()
+
+    plane_center = (shoulder + fold_front + fold_back) / 3.0
+    upper_tail = segments[upper_name][1]
+    if (upper_tail - plane_center).dot(normal) < 0.0:
+        normal.negate()
+
+    height_scale = body_height_scale(segments)
+    # Tiny tolerance keeps the fold itself from being split by numerical noise.
+    return (point - plane_center).dot(normal) >= -max(0.010, 0.006 * height_scale)
+
+
 def arm_ownership_corridor(
     point: Vector,
     side: str,
     segments: dict[str, tuple[Vector, Vector, float]],
+    topcodes: dict[int, Vector] | None = None,
 ) -> bool:
     center_x = body_center_x(segments)
     right_sign = rig_side_sign(segments)
@@ -1351,6 +1391,8 @@ def arm_ownership_corridor(
     side_factor = 1.0 if side == "right" else -1.0
     lateral = side_factor * signed_side_value(point, center_x, right_sign)
     if lateral < max(0.035, 0.020 * height_scale):
+        return False
+    if not armpit_plane_allows_arm(point, side, topcodes, segments):
         return False
 
     upper_name = f"upper_arm_{side}"
@@ -1751,16 +1793,17 @@ def deterministic_vertex_weights(
     region_distances: dict[str, list[float]],
     segments: dict[str, tuple[Vector, Vector, float]],
     weight_style: str,
+    topcodes: dict[int, Vector] | None = None,
 ) -> tuple[str, list[tuple[str, float]]]:
     for side in ("right", "left"):
         hand = terminal_hand_weights(point, side, segments)
         if hand:
             return f"{side}_arm", hand
 
-    region = preferred_influence_region(point, vertex_index, region_distances, segments)
+    region = preferred_influence_region(point, vertex_index, region_distances, segments, topcodes)
     if region in ("right_arm", "left_arm"):
         side = "right" if region == "right_arm" else "left"
-        if not arm_ownership_corridor(point, side, segments):
+        if not arm_ownership_corridor(point, side, segments, topcodes):
             weights = [("spine", 1.0)]
             region = "torso"
         else:
@@ -1983,6 +2026,7 @@ def assign_deterministic_weights(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
     weight_style: str,
+    topcodes: dict[int, Vector],
 ) -> str:
     segments = deform_bone_segments(armature_object)
     region_distances = build_influence_regions(mesh_object, segments)
@@ -2004,6 +2048,7 @@ def assign_deterministic_weights(
             region_distances,
             segments,
             weight_style,
+            topcodes,
         )
         for bone_name, weight in weights:
             group_map[bone_name].add([vertex.index], weight, "REPLACE")
@@ -2126,9 +2171,10 @@ def parent_with_weights(
     *,
     weight_method: str,
     weight_style: str,
+    topcodes: dict[int, Vector],
 ) -> str:
     if weight_method == "deterministic":
-        return assign_deterministic_weights(mesh_object, armature_object, weight_style)
+        return assign_deterministic_weights(mesh_object, armature_object, weight_style, topcodes)
     if weight_method == "legacy":
         method = parent_with_legacy_weights(mesh_object, armature_object, weight_style)
         write_weight_audit(mesh_object, armature_object, method)
@@ -2198,6 +2244,7 @@ def process_avatar(
         armature_object,
         weight_method=weight_method,
         weight_style=weight_style,
+        topcodes=topcodes,
     )
     lock_deform_bone_locations(armature_object)
     attach_topcodes(mesh_object, topcodes)
