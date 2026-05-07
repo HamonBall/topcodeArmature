@@ -1288,6 +1288,18 @@ def filter_terminal_weights(
             hand_radius = max(0.065, length * 3.0, 0.04 * height_scale)
             if point_to_segment_distance(point, head, tail) > hand_radius:
                 continue
+        if bone_name.startswith(("elbow_", "wrist_")):
+            if bone_name not in segments:
+                continue
+            head, tail, length = segments[bone_name]
+            projection, segment_length = segment_axis_projection(point, head, tail)
+            arm_radius = max(0.065, 0.045 * height_scale)
+            if point_to_segment_distance(point, head, tail) > arm_radius:
+                continue
+            if bone_name.startswith("elbow_") and not (-0.12 * segment_length <= projection <= 1.08 * segment_length):
+                continue
+            if bone_name.startswith("wrist_") and not (-0.10 * segment_length <= projection <= 0.98 * segment_length):
+                continue
         if bone_name.startswith("ankle_"):
             if bone_name not in segments:
                 continue
