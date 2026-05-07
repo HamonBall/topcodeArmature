@@ -108,9 +108,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--weight-method",
-        choices=("legacy",),
-        default="legacy",
-        help="Use the topcode-derived rule-based doll weighting pipeline.",
+        choices=("deterministic", "legacy"),
+        default="deterministic",
+        help="deterministic assigns topcode-derived body-part weights directly; legacy keeps the old automatic-weight cleanup fallback.",
     )
     parser.add_argument(
         "--enable-ik-controls",
@@ -1496,6 +1496,239 @@ def distal_leg_override_weights(
     return None
 
 
+def terminal_hand_weights(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]] | None:
+    hand_name = f"hand_{side}"
+    wrist_name = f"wrist_{side}"
+    if hand_name not in segments or wrist_name not in segments:
+        return None
+
+    hand_start, hand_midpoint, _hand_bone_length = segments[hand_name]
+    wrist_start, wrist_end, wrist_length = segments[wrist_name]
+    hand_tip = hand_start + (hand_midpoint - hand_start) * 2.0
+    hand_axis = hand_tip - hand_start
+    hand_length = hand_axis.length
+    if hand_length <= 1e-8:
+        return None
+    hand_axis.normalize()
+
+    wrist_axis = hand_start - wrist_start
+    if wrist_axis.length > 1e-8:
+        wrist_axis.normalize()
+    else:
+        wrist_axis = hand_axis.copy()
+
+    along_hand = (point - hand_start).dot(hand_axis)
+    past_wrist = (point - hand_start).dot(wrist_axis)
+    lateral = (point - hand_start - hand_axis * along_hand).length
+    box_half_width = 0.09
+    in_hand_range = (
+        along_hand >= -0.01 * hand_length
+        and along_hand <= 1.15 * hand_length
+        and past_wrist >= -0.03 * max(wrist_length, hand_length)
+        and lateral <= box_half_width
+    )
+    if not in_hand_range:
+        return None
+    if along_hand < 0.08 * hand_length:
+        return [(hand_name, 0.75), (wrist_name, 0.25)]
+    return [(hand_name, 1.0)]
+
+
+def terminal_foot_weights(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]] | None:
+    ankle_name = f"ankle_{side}"
+    foot_name = f"foot_{side}"
+    if ankle_name not in segments or foot_name not in segments:
+        return None
+
+    height_scale = body_height_scale(segments)
+    ankle_head, ankle_tail, _ankle_length = segments[ankle_name]
+    foot_head, _foot_tail, _foot_length = segments[foot_name]
+    front_axis = Vector((0.0, -1.0, 0.0))
+    side_axis = Vector((1.0, 0.0, 0.0))
+    relative = point - foot_head
+    forward = relative.dot(front_axis)
+    lateral = abs(relative.dot(side_axis))
+    toe_length = max(0.24, 0.15 * height_scale)
+    heel_allowance = max(0.16, 0.10 * height_scale)
+    half_width = max(0.12, 0.07 * height_scale)
+
+    # Foot ownership is height-gated by the ankle. This prevents ankle/foot
+    # groups from climbing into the shin or knee on scans with shoes/artifacts.
+    if point.z > ankle_tail.z + 0.015:
+        return None
+    if -heel_allowance <= forward <= toe_length and lateral <= half_width:
+        return [(foot_name, 1.0)]
+    if point_to_segment_distance(point, ankle_head, ankle_tail) <= max(0.07, 0.04 * height_scale):
+        return [(ankle_name, 1.0)]
+    return None
+
+
+def deterministic_arm_weights(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+    weight_style: str,
+) -> list[tuple[str, float]]:
+    hand = terminal_hand_weights(point, side, segments)
+    if hand:
+        return hand
+
+    chain = [f"upper_arm_{side}", f"elbow_{side}", f"wrist_{side}"]
+    available = [name for name in chain if name in segments]
+    if not available:
+        return [("spine", 1.0)]
+
+    best_name = min(
+        available,
+        key=lambda name: point_to_segment_distance(point, segments[name][0], segments[name][1]),
+    )
+    if weight_style == "doll":
+        return [(best_name, 1.0)]
+
+    head, tail, length = segments[best_name]
+    projection, segment_length = segment_axis_projection(point, head, tail)
+    joint_band = max(0.02, 0.08 * length)
+    best_index = chain.index(best_name)
+    if 0.0 <= projection <= joint_band and best_index > 0:
+        previous_name = chain[best_index - 1]
+        alpha = projection / max(joint_band, 1e-6)
+        return [(previous_name, 1.0 - alpha), (best_name, alpha)]
+    if segment_length - joint_band <= projection <= segment_length and best_index < len(chain) - 1:
+        next_name = chain[best_index + 1]
+        alpha = (projection - (segment_length - joint_band)) / max(joint_band, 1e-6)
+        return [(best_name, 1.0 - alpha), (next_name, alpha)]
+    return [(best_name, 1.0)]
+
+
+def deterministic_leg_weights(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+    weight_style: str,
+) -> list[tuple[str, float]]:
+    foot = terminal_foot_weights(point, side, segments)
+    if foot:
+        return foot
+
+    knee_name = f"knee_{side}"
+    ankle_name = f"ankle_{side}"
+    if knee_name not in segments or ankle_name not in segments:
+        return [("spine", 1.0)]
+
+    knee_head, knee_tail, _knee_length = segments[knee_name]
+    ankle_head, ankle_tail, _ankle_length = segments[ankle_name]
+    knee_z = knee_tail.z
+    ankle_z = ankle_tail.z
+    split_z = (knee_z + ankle_z) * 0.5
+
+    # Z is the stable anatomical separator for legs in this pipeline. It avoids
+    # wide shoes or scan sheets pulling ownership up to the knee/hip.
+    if point.z <= split_z:
+        owner = ankle_name
+    else:
+        owner = knee_name
+
+    if weight_style == "doll":
+        return [(owner, 1.0)]
+
+    joint_band = max(0.025, 0.08 * abs(knee_z - ankle_z))
+    if abs(point.z - knee_z) <= joint_band:
+        alpha = max(0.0, min(1.0, (knee_z - point.z + joint_band) / (2.0 * joint_band)))
+        return [(knee_name, 1.0 - alpha), (ankle_name, alpha)]
+    if abs(point.z - ankle_z) <= joint_band:
+        alpha = max(0.0, min(1.0, (ankle_z - point.z + joint_band) / (2.0 * joint_band)))
+        return [(ankle_name, 1.0 - alpha), (f"foot_{side}", alpha)]
+    return [(owner, 1.0)]
+
+
+def deterministic_vertex_weights(
+    point: Vector,
+    vertex_index: int,
+    region_distances: dict[str, list[float]],
+    segments: dict[str, tuple[Vector, Vector, float]],
+    weight_style: str,
+) -> tuple[str, list[tuple[str, float]]]:
+    region = preferred_influence_region(point, vertex_index, region_distances, segments)
+    if region in ("right_arm", "left_arm"):
+        side = "right" if region == "right_arm" else "left"
+        weights = deterministic_arm_weights(point, side, segments, weight_style)
+    elif region in ("right_leg", "left_leg"):
+        side = "right" if region == "right_leg" else "left"
+        weights = deterministic_leg_weights(point, side, segments, weight_style)
+        transition = hip_root_transition_weights(point, region, segments)
+        if transition and weights and weights[0][0].startswith("knee_") and weight_style != "doll":
+            weights = transition
+    else:
+        weights = [("spine", 1.0)]
+
+    filtered = [
+        (bone_name, weight)
+        for bone_name, weight in weights
+        if bone_name in BONE_NAMES and bone_name in segments and weight > 1e-5
+    ]
+    if not filtered:
+        filtered = [("spine", 1.0)]
+    total = sum(weight for _bone_name, weight in filtered)
+    normalized = [(bone_name, weight / total) for bone_name, weight in filtered] if total > 1e-8 else [("spine", 1.0)]
+    return region, normalized
+
+
+def write_weight_audit(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    method_name: str,
+) -> None:
+    audit_dir = Path(__file__).resolve().parent / "output" / "weight_audit"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    report_path = audit_dir / f"{mesh_object.name}_weights.csv"
+    segments = deform_bone_segments(armature_object)
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    counts = {bone_name: 0 for bone_name in BONE_NAMES}
+    unweighted = 0
+    multi_influence = 0
+    wrong_side = 0
+
+    for vertex in mesh_object.data.vertices:
+        influences = [
+            (mesh_object.vertex_groups[group_ref.group].name, group_ref.weight)
+            for group_ref in vertex.groups
+            if mesh_object.vertex_groups[group_ref.group].name in BONE_NAMES and group_ref.weight > 1e-5
+        ]
+        if not influences:
+            unweighted += 1
+            continue
+        if len(influences) > 1:
+            multi_influence += 1
+        owner = max(influences, key=lambda item: item[1])[0]
+        counts[owner] += 1
+        point = mesh_object.matrix_world @ vertex.co
+        side_value = signed_side_value(point, center_x, right_sign)
+        if "_right" in owner and side_value < -0.02:
+            wrong_side += 1
+        if "_left" in owner and side_value > 0.02:
+            wrong_side += 1
+
+    with report_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["metric", "value", "method"])
+        writer.writeheader()
+        writer.writerow({"metric": "method", "value": method_name, "method": method_name})
+        writer.writerow({"metric": "total_vertices", "value": len(mesh_object.data.vertices), "method": method_name})
+        writer.writerow({"metric": "unweighted_vertices", "value": unweighted, "method": method_name})
+        writer.writerow({"metric": "multi_influence_vertices", "value": multi_influence, "method": method_name})
+        writer.writerow({"metric": "wrong_side_vertices", "value": wrong_side, "method": method_name})
+        for bone_name, count in counts.items():
+            writer.writerow({"metric": f"bone_vertices:{bone_name}", "value": count, "method": method_name})
+
+
 def cleanup_weights_with_influence_masks(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
@@ -1641,6 +1874,45 @@ def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.
     return "distance_fallback"
 
 
+def assign_deterministic_weights(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    weight_style: str,
+) -> str:
+    segments = deform_bone_segments(armature_object)
+    region_distances = build_influence_regions(mesh_object, segments)
+    group_map = {}
+    all_vertex_indices = list(range(len(mesh_object.data.vertices)))
+    for bone_name in BONE_NAMES:
+        group = mesh_object.vertex_groups.get(bone_name)
+        if group is None:
+            group = mesh_object.vertex_groups.new(name=bone_name)
+        else:
+            group.remove(all_vertex_indices)
+        group_map[bone_name] = group
+
+    for vertex in mesh_object.data.vertices:
+        point = mesh_object.matrix_world @ vertex.co
+        _region, weights = deterministic_vertex_weights(
+            point,
+            vertex.index,
+            region_distances,
+            segments,
+            weight_style,
+        )
+        for bone_name, weight in weights:
+            group_map[bone_name].add([vertex.index], weight, "REPLACE")
+
+    modifier = mesh_object.modifiers.get("Armature")
+    if modifier is None:
+        modifier = mesh_object.modifiers.new(name="Armature", type="ARMATURE")
+    modifier.object = armature_object
+    mesh_object.parent = armature_object
+    method_name = f"deterministic_{weight_style}_body_part_weights"
+    write_weight_audit(mesh_object, armature_object, method_name)
+    return method_name
+
+
 def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> None:
     segments = deform_bone_segments(armature_object)
     center_x = body_center_x(segments)
@@ -1750,9 +2022,13 @@ def parent_with_weights(
     weight_method: str,
     weight_style: str,
 ) -> str:
-    if weight_method != "legacy":
-        raise ValueError(f"Unsupported weight method: {weight_method}")
-    return parent_with_legacy_weights(mesh_object, armature_object, weight_style)
+    if weight_method == "deterministic":
+        return assign_deterministic_weights(mesh_object, armature_object, weight_style)
+    if weight_method == "legacy":
+        method = parent_with_legacy_weights(mesh_object, armature_object, weight_style)
+        write_weight_audit(mesh_object, armature_object, method)
+        return method
+    raise ValueError(f"Unsupported weight method: {weight_method}")
 
 
 def attach_topcodes(mesh_object: bpy.types.Object, topcodes: dict[int, Vector]) -> None:
@@ -1804,6 +2080,8 @@ def process_avatar(
     clear_scene()
     markers = parse_obj_topcodes(obj_path)
     mesh_object = import_obj(obj_path)
+    mesh_object.name = obj_path.stem
+    mesh_object.data.name = f"{obj_path.stem}_Mesh"
     vertices = mesh_vertices_world(mesh_object)
     bvh = build_bvh(mesh_object)
     topcodes = topcodes_from_markers(markers, vertices)

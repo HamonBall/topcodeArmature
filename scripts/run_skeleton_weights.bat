@@ -25,6 +25,6 @@ if not defined BLENDER (
   --output-dir "%ROOT%output\armature_weights" ^
   --obj-output-dir "%ROOT%output\rigged_obj" ^
   --report-path "%ROOT%output\armature_weights\skeleton_report.csv" ^
-  --weight-method legacy
+  --weight-method deterministic
 
 endlocal

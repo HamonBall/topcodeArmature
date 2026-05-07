@@ -57,14 +57,14 @@ Requirements:
 Current technical direction:
 
 ```text
-topcode skeleton -> automatic parent when usable -> rule-based region cleanup -> limb subdivision corridors -> hand/foot clamps
+topcode skeleton -> deterministic body-part ownership -> local hand/foot clamps -> weight audit/debug reports
 ```
 
 Immediate work for Stage 2:
 
-1. Keep improving rule-based vertex ownership for arms, hands, thighs, shins, and feet.
+1. Keep improving deterministic vertex ownership for arms, hands, thighs, shins, and feet.
 2. Treat hip and shoulder helper bones as non-deforming controls; limb deformation should come from the real limb bones.
-3. Use local limb corridors and joint-height boundaries so each bone owns only the body part between its start and end.
+3. Use side, joint-height boundaries, and terminal hand/foot boxes so each bone owns only its intended body part.
 4. Keep debug tools focused on vertex groups, pinned vertices, and wrong-side movement.
 5. Test visually in Blender pose mode after each weighting change.
 
