@@ -863,6 +863,14 @@ def add_doll_ik_controls(armature_object: bpy.types.Object) -> int:
     return added
 
 
+def lock_deform_bone_locations(armature_object: bpy.types.Object) -> None:
+    for bone_name in BONE_NAMES:
+        pose_bone = armature_object.pose.bones.get(bone_name)
+        if pose_bone is None:
+            continue
+        pose_bone.lock_location = (True, True, True)
+
+
 def point_to_segment_distance(point: Vector, start: Vector, end: Vector) -> float:
     segment = end - start
     length_sq = segment.length_squared
@@ -1886,7 +1894,7 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             wrist_axis.normalize()
         else:
             wrist_axis = hand_axis.copy()
-        box_half_width = 0.10
+        box_half_width = 0.09
 
         for vertex in mesh_object.data.vertices:
             point = mesh_object.matrix_world @ vertex.co
@@ -1898,15 +1906,15 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
             lateral_distance = (relative_to_hand - hand_axis * along_hand).length
             wrist_distance = point_to_segment_distance(point, wrist_start, wrist_end)
             in_hand_range = (
-                along_hand >= -0.18 * hand_length
+                along_hand >= 0.0
                 and along_hand <= 1.15 * hand_length
-                and past_wrist >= -0.08 * max(wrist_length, hand_length)
+                and past_wrist >= -0.02 * max(wrist_length, hand_length)
             )
             if not in_hand_range:
                 continue
             if lateral_distance > box_half_width:
                 continue
-            if along_hand < 0.02 * hand_length and lateral_distance > wrist_distance * 1.35:
+            if along_hand < 0.08 * hand_length and lateral_distance > wrist_distance * 1.10:
                 continue
 
             # Push distal hand vertices onto the hand bone so fingertips do not
@@ -1917,7 +1925,7 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
                     group.remove([vertex.index])
                 except RuntimeError:
                     pass
-            if along_hand >= 0.02 * hand_length or past_wrist >= 0.0:
+            if along_hand >= 0.08 * hand_length or past_wrist >= 0.02 * wrist_length:
                 hand_group.add([vertex.index], 1.0, "REPLACE")
             else:
                 hand_group.add([vertex.index], 0.75, "REPLACE")
@@ -2046,6 +2054,7 @@ def process_avatar(
         smpl_model_path=smpl_model_path,
         weight_style=weight_style,
     )
+    lock_deform_bone_locations(armature_object)
     attach_topcodes(mesh_object, topcodes)
 
     blend_path = output_dir / f"{obj_path.stem}.blend"
