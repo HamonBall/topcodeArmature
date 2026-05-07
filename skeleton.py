@@ -1340,6 +1340,82 @@ def point_in_segment_corridor(
     return lateral <= half_width
 
 
+def closest_points_between_lines(
+    p1: Vector,
+    d1: Vector,
+    p2: Vector,
+    d2: Vector,
+) -> tuple[Vector, Vector]:
+    if d1.length <= 1e-8 or d2.length <= 1e-8:
+        return p1, p2
+    u = d1.normalized()
+    v = d2.normalized()
+    w0 = p1 - p2
+    a = u.dot(u)
+    b = u.dot(v)
+    c = v.dot(v)
+    d = u.dot(w0)
+    e = v.dot(w0)
+    denom = a * c - b * b
+    if abs(denom) <= 1e-8:
+        return p1, p2
+    s = (b * e - c * d) / denom
+    t = (a * e - b * d) / denom
+    return p1 + u * s, p2 + v * t
+
+
+def armpit_anchor(
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> tuple[Vector, Vector] | None:
+    hip_name = f"hip_{side}"
+    shoulder_name = f"shoulder_{side}"
+    upper_name = f"upper_arm_{side}"
+    elbow_name = f"elbow_{side}"
+    if any(name not in segments for name in (hip_name, shoulder_name, upper_name, elbow_name)):
+        return None
+
+    hip_point = segments[hip_name][1]
+    shoulder_point = segments[shoulder_name][1]
+    upper_head, upper_tail, _upper_length = segments[upper_name]
+    elbow_tail = segments[elbow_name][1]
+
+    torso_dir = shoulder_point - hip_point
+    arm_dir = elbow_tail - upper_head
+    torso_point, arm_point = closest_points_between_lines(hip_point, torso_dir, upper_head, arm_dir)
+    anchor = (torso_point + arm_point) * 0.5
+    boundary_normal = arm_point - torso_point
+    if boundary_normal.length <= 1e-8:
+        boundary_normal = upper_head - shoulder_point
+    if boundary_normal.length <= 1e-8:
+        return None
+    boundary_normal.normalize()
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    side_factor = 1.0 if side == "right" else -1.0
+    if (
+        side_factor * signed_side_value(anchor + boundary_normal, center_x, right_sign)
+        < side_factor * signed_side_value(anchor, center_x, right_sign)
+    ):
+        boundary_normal.negate()
+    return anchor, boundary_normal
+
+
+def outside_armpit_boundary(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> bool:
+    boundary = armpit_anchor(side, segments)
+    if boundary is None:
+        return True
+    anchor, normal = boundary
+    height_scale = body_height_scale(segments)
+    # Small inward allowance keeps the soft armpit root attached to arm, while
+    # rejecting deeper torso/breast/side-body chunks.
+    return (point - anchor).dot(normal) >= -max(0.025, 0.014 * height_scale)
+
+
 def arm_ownership_corridor(
     point: Vector,
     side: str,
@@ -1370,12 +1446,14 @@ def arm_ownership_corridor(
     # upper-arm vertices in the arm while still rejecting torso patches that
     # are only graph-connected to the arm through a scan bridge.
     checks = [
-        (upper_name, upper_head, upper_tail, shoulder_width, 0.10, 0.60),
-        (elbow_name, elbow_head, elbow_tail, arm_width, 0.28, 0.08),
-        (wrist_name, wrist_head, wrist_tail, forearm_width, 0.06, 0.04),
+        (upper_name, upper_head, upper_tail, shoulder_width, 0.10, 0.60, True),
+        (elbow_name, elbow_head, elbow_tail, arm_width, 0.28, 0.08, True),
+        (wrist_name, wrist_head, wrist_tail, forearm_width, 0.06, 0.04, False),
     ]
-    for _bone_name, start, end, half_width, start_pad, end_pad in checks:
+    for _bone_name, start, end, half_width, start_pad, end_pad, use_boundary in checks:
         if point_in_segment_corridor(point, start, end, half_width, start_pad, end_pad):
+            if use_boundary and not outside_armpit_boundary(point, side, segments):
+                return False
             return True
     return False
 
