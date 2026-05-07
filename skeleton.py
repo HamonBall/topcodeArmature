@@ -950,6 +950,29 @@ def body_height_scale(segments: dict[str, tuple[Vector, Vector, float]]) -> floa
     return max(max(zs) - min(zs), 0.5)
 
 
+def hip_plane_z_at(
+    point: Vector,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> float | None:
+    right = segments.get("hip_right")
+    left = segments.get("hip_left")
+    if right is None or left is None:
+        spine = segments.get("spine")
+        return spine[0].z if spine is not None else None
+
+    right_point = right[1]
+    left_point = left[1]
+    span = left_point - right_point
+    span_2d = Vector((span.x, span.y, 0.0))
+    denom = span_2d.dot(span_2d)
+    if denom <= 1e-8:
+        return (right_point.z + left_point.z) * 0.5
+
+    point_2d = Vector((point.x - right_point.x, point.y - right_point.y, 0.0))
+    t = max(0.0, min(1.0, point_2d.dot(span_2d) / denom))
+    return right_point.z + (left_point.z - right_point.z) * t
+
+
 def signed_side_value(
     point: Vector,
     center_x: float,
@@ -1150,6 +1173,8 @@ def preferred_influence_region(
     shoulder_z = spine[1].z if spine is not None else point.z
     torso_top = shoulder_z + 0.08 * height_scale
     upper_body_split = hip_z + 0.16 * max(shoulder_z - hip_z, 0.3)
+    hip_plane_z = hip_plane_z_at(point, segments)
+    hip_plane_margin = max(0.006, 0.004 * height_scale)
 
     if point.z > torso_top:
         return "torso"
@@ -1162,6 +1187,14 @@ def preferred_influence_region(
     torso_distance = region_distances["torso"][vertex_index]
     arm_distance = region_distances[side_arm][vertex_index]
     leg_distance = region_distances[side_leg][vertex_index]
+
+    if hip_plane_z is not None and point.z <= hip_plane_z - hip_plane_margin:
+        if abs(point.x - center_x) <= center_band:
+            return "right_leg" if right_leg_distance <= left_leg_distance else "left_leg"
+        return side_leg
+
+    if hip_plane_z is not None and point.z >= hip_plane_z + hip_plane_margin and point.z < upper_body_split:
+        return "torso"
 
     if abs(point.x - center_x) <= center_band:
         if point.z < upper_body_split:
@@ -1508,6 +1541,12 @@ def terminal_hand_weights(
     if hand_name not in segments or wrist_name not in segments:
         return None
 
+    center_x = body_center_x(segments)
+    right_sign = rig_side_sign(segments)
+    side_factor = 1.0 if side == "right" else -1.0
+    if side_factor * signed_side_value(point, center_x, right_sign) < -0.03:
+        return None
+
     hand_start, hand_midpoint, _hand_bone_length = segments[hand_name]
     wrist_start, wrist_end, wrist_length = segments[wrist_name]
     hand_tip = hand_start + (hand_midpoint - hand_start) * 2.0
@@ -1523,15 +1562,31 @@ def terminal_hand_weights(
     else:
         wrist_axis = hand_axis.copy()
 
-    along_hand = (point - hand_start).dot(hand_axis)
+    height_scale = body_height_scale(segments)
+    up_hint = Vector((0.0, 0.0, 1.0))
+    if abs(hand_axis.dot(up_hint)) > 0.90:
+        up_hint = Vector((0.0, 1.0, 0.0))
+    side_axis = hand_axis.cross(up_hint)
+    if side_axis.length <= 1e-8:
+        side_axis = Vector((1.0, 0.0, 0.0))
+    side_axis.normalize()
+    height_axis = side_axis.cross(hand_axis)
+    if height_axis.length <= 1e-8:
+        height_axis = Vector((0.0, 0.0, 1.0))
+    height_axis.normalize()
+
+    relative = point - hand_start
+    along_hand = relative.dot(hand_axis)
     past_wrist = (point - hand_start).dot(wrist_axis)
-    lateral = (point - hand_start - hand_axis * along_hand).length
-    box_half_width = 0.09
+    box_side = abs(relative.dot(side_axis))
+    box_height = abs(relative.dot(height_axis))
+    box_half_width = max(0.105, 0.055 * height_scale)
     in_hand_range = (
-        along_hand >= -0.01 * hand_length
-        and along_hand <= 1.15 * hand_length
+        along_hand >= -0.05 * hand_length
+        and along_hand <= 1.28 * hand_length
         and past_wrist >= -0.03 * max(wrist_length, hand_length)
-        and lateral <= box_half_width
+        and box_side <= box_half_width
+        and box_height <= box_half_width
     )
     if not in_hand_range:
         return None
@@ -1658,6 +1713,11 @@ def deterministic_vertex_weights(
     segments: dict[str, tuple[Vector, Vector, float]],
     weight_style: str,
 ) -> tuple[str, list[tuple[str, float]]]:
+    for side in ("right", "left"):
+        hand = terminal_hand_weights(point, side, segments)
+        if hand:
+            return f"{side}_arm", hand
+
     region = preferred_influence_region(point, vertex_index, region_distances, segments)
     if region in ("right_arm", "left_arm"):
         side = "right" if region == "right_arm" else "left"
