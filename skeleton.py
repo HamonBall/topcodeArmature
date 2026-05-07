@@ -1305,9 +1305,10 @@ def filter_terminal_weights(
                 continue
             head, tail, length = segments[bone_name]
             projection, segment_length = segment_axis_projection(point, head, tail)
-            if projection < -0.02 * segment_length:
+            if not (0.18 * segment_length <= projection <= 1.05 * segment_length):
                 continue
-            if point.z > tail.z + 0.01:
+            shin_radius = max(0.065, 0.045 * height_scale)
+            if point_to_segment_distance(point, head, tail) > shin_radius:
                 continue
         if bone_name.startswith("foot_"):
             if bone_name not in segments:
@@ -1434,8 +1435,7 @@ def distal_leg_override_weights(
     # support. Keep this region away from hip ownership.
     if (
         d_ankle <= ankle_radius
-        and 0.04 * ankle_segment_length <= ankle_projection <= 1.12 * ankle_segment_length
-        and point.z <= ankle_z + 0.01
+        and 0.18 * ankle_segment_length <= ankle_projection <= 1.05 * ankle_segment_length
         and d_ankle <= d_knee * 1.15
     ):
         return [(ankle_name, 0.82), (knee_name, 0.18)]
