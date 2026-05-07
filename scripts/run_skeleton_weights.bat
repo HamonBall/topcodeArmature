@@ -23,10 +23,8 @@ if not defined BLENDER (
 "%BLENDER%" --background --python "%ROOT%skeleton.py" -- ^
   --input-dir "%ROOT%input" ^
   --output-dir "%ROOT%output\armature_smpl_weights" ^
-  --obj-output-dir "%ROOT%output\output_smpl_weights" ^
+  --obj-output-dir "%ROOT%output\rigged_obj" ^
   --report-path "%ROOT%output\armature_smpl_weights\skeleton_report.csv" ^
-  --smpl-fit-cache-dir "%ROOT%output\smpl_fit_cache" ^
-  --smpl-model-path "%ROOT%third_party\SMPL-Fitting\data\body_models\smpl\SMPL_NEUTRAL.pkl" ^
-  --weight-method auto
+  --weight-method legacy
 
 endlocal

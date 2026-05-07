@@ -2,11 +2,6 @@ input/
 output/
 third_party/
 .tmp/
-.venv-boja/
-smplx/
-smpl/
-SMPL_python_v*.zip
-smpl_uv_*.png
 __pycache__/
 *.blend
 *.blend1

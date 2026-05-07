@@ -6,7 +6,7 @@ can be posed like dolls, then later align all avatars into a shared sample pose
 with an easy batch command.
 
 Stage 1: Topcode Skeleton Accuracy
------------------------------------
+----------------------------------
 
 Status: mostly complete.
 
@@ -40,7 +40,7 @@ Status: active problem.
 Objective:
 
 ```text
-skeleton + avatar mesh -> connected human-like rig
+topcode skeleton + avatar mesh -> connected human-like rig
 ```
 
 Requirements:
@@ -54,26 +54,19 @@ Requirements:
 - Hands/fingers should not snap back to original position.
 - Inner thighs/armpits/crotch must separate cleanly enough for posing.
 
-Main technical direction:
+Current technical direction:
 
 ```text
-Boja SMPL fit -> cached .npz -> transfer SMPL skin weights -> original avatar mesh
+topcode skeleton -> automatic parent when usable -> rule-based region cleanup -> limb subdivision corridors -> hand/foot clamps
 ```
-
-Boja is not the final skeleton. It is a helper body used to copy better human
-skin weights.
 
 Immediate work for Stage 2:
 
-1. Refit test avatars with corrected left/right mapping.
-2. Run fit quality check.
-3. Generate SMPL-weighted Blender rigs.
-4. Test pose mode on arms and legs.
-5. If tearing remains, debug weight assignment per vertex group, not skeleton placement.
-6. Add a weight-inspection/debug script to show which bones control bad mesh regions.
-7. Fix side isolation so right-side vertices cannot receive left-side limb weights unless near torso center.
-8. Fix torso/face exclusion so arm bones cannot own torso/head vertices.
-9. Improve crotch/armpit separation with region masks, not just nearest SMPL surface.
+1. Keep improving rule-based vertex ownership for arms, hands, thighs, shins, and feet.
+2. Treat hip and shoulder helper bones as non-deforming controls; limb deformation should come from the real limb bones.
+3. Use local limb corridors and joint-height boundaries so each bone owns only the body part between its start and end.
+4. Keep debug tools focused on vertex groups, pinned vertices, and wrong-side movement.
+5. Test visually in Blender pose mode after each weighting change.
 
 Stage 3: Pose Transfer / Avatar Alignment
 -----------------------------------------
@@ -132,13 +125,11 @@ run_pipeline.bat
 Expected behavior:
 
 - Finds all OBJ files in `input\`.
-- Runs SMPL fitting only when cached `.npz` is missing.
-- Checks fit quality.
-- Creates Blender rigs.
+- Creates topcode skeletons and doll-like weights.
 - Optionally applies sample pose.
 - Writes outputs into clear folders.
 - Writes one CSV report with success/failure per avatar.
-- Does not require colleagues to know Boja, Blender paths, Python paths, or cache folders.
+- Does not require colleagues to know Blender paths or internal folders.
 
 Clean Final Pipeline
 --------------------
@@ -147,9 +138,8 @@ Target structure:
 
 ```text
 input/*.obj
-  -> fit SMPL cache if needed
   -> create topcode skeleton
-  -> transfer stable weights
+  -> assign stable rule-based weights
   -> save rigged doll-like .blend
   -> apply sample pose later
   -> export final aligned avatar
