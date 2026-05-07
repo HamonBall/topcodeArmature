@@ -454,11 +454,9 @@ def derive_landmarks(
                 side_sign * vertex.x,
             ),
         )
-        # The original topcode spec derives the hand control from the midpoint
-        # between wrist and fingertip. For deformation, the actual hand bone
-        # must reach the fingertip; otherwise fingers remain outside the bone
-        # ownership range and appear pinned.
-        landmarks[f"hand_{side}"] = fingertip
+        # Keep the visible/control hand bone at the topcode-defined midpoint.
+        # Weighting code extends this vector again to cover the fingertips.
+        landmarks[f"hand_{side}"] = _mid(wrist, fingertip)
 
     hip_center = _mid(topcodes[10], topcodes[14])
     landmarks["hip_center"] = hip_center
@@ -1325,7 +1323,8 @@ def limb_subdivision_weights(
         upper_head, upper_tail, _upper_length = segments[upper_name]
         elbow_head, elbow_tail, _elbow_length = segments[elbow_name]
         wrist_head, wrist_tail, _wrist_length = segments[wrist_name]
-        hand_head, hand_tip, _hand_length = segments[hand_name]
+        hand_head, hand_mid, _hand_length = segments[hand_name]
+        hand_tip = hand_head + (hand_mid - hand_head) * 2.0
         arm_width = max(0.09, 0.055 * height_scale)
         hand_width = 0.09
         chain = [
@@ -1509,8 +1508,9 @@ def terminal_hand_weights(
     if hand_name not in segments or wrist_name not in segments:
         return None
 
-    hand_start, hand_tip, _hand_bone_length = segments[hand_name]
+    hand_start, hand_midpoint, _hand_bone_length = segments[hand_name]
     wrist_start, wrist_end, wrist_length = segments[wrist_name]
+    hand_tip = hand_start + (hand_midpoint - hand_start) * 2.0
     hand_axis = hand_tip - hand_start
     hand_length = hand_axis.length
     if hand_length <= 1e-8:
@@ -1938,8 +1938,9 @@ def rebalance_hand_weights(mesh_object: bpy.types.Object, armature_object: bpy.t
         if hand_group is None or wrist_group is None:
             continue
 
-        hand_start, hand_tip, _hand_bone_length = segments[hand_name]
+        hand_start, hand_midpoint, _hand_bone_length = segments[hand_name]
         wrist_start, wrist_end, wrist_length = segments[wrist_name]
+        hand_tip = hand_start + (hand_midpoint - hand_start) * 2.0
         hand_axis = hand_tip - hand_start
         hand_length = hand_axis.length
         if hand_axis.length <= 1e-12:
