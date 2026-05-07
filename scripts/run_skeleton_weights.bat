@@ -22,9 +22,9 @@ if not defined BLENDER (
 
 "%BLENDER%" --background --python "%ROOT%skeleton.py" -- ^
   --input-dir "%ROOT%input" ^
-  --output-dir "%ROOT%output\armature_smpl_weights" ^
+  --output-dir "%ROOT%output\armature_weights" ^
   --obj-output-dir "%ROOT%output\rigged_obj" ^
-  --report-path "%ROOT%output\armature_smpl_weights\skeleton_report.csv" ^
+  --report-path "%ROOT%output\armature_weights\skeleton_report.csv" ^
   --weight-method legacy
 
 endlocal

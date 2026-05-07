@@ -22,7 +22,7 @@ if not defined BLENDER (
 if "%~1"=="" (
   echo Usage:
   echo   scripts\debug_pose_deformation.bat output\armature_smooth\1007A.blend
-  echo   scripts\debug_pose_deformation.bat output\armature_smpl_weights\1007A.blend
+  echo   scripts\debug_pose_deformation.bat output\armature_weights\1007A.blend
   exit /b 1
 )
 
