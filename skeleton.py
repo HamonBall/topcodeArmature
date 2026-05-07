@@ -1328,6 +1328,92 @@ def filter_terminal_weights(
     return filtered
 
 
+def point_in_segment_corridor(
+    point: Vector,
+    start: Vector,
+    end: Vector,
+    half_width: float,
+    start_pad: float = 0.0,
+    end_pad: float = 0.0,
+) -> bool:
+    projection, length = segment_axis_projection(point, start, end)
+    if length <= 1e-8:
+        return False
+    if projection < -start_pad * length or projection > (1.0 + end_pad) * length:
+        return False
+    axis = end - start
+    axis.normalize()
+    lateral = (point - start - axis * projection).length
+    return lateral <= half_width
+
+
+def limb_subdivision_weights(
+    point: Vector,
+    region: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> list[tuple[str, float]] | None:
+    height_scale = body_height_scale(segments)
+    if region in ("right_arm", "left_arm"):
+        side = "right" if region == "right_arm" else "left"
+        names = [f"upper_arm_{side}", f"elbow_{side}", f"wrist_{side}", f"hand_{side}"]
+        if any(name not in segments for name in names):
+            return None
+        upper_name, elbow_name, wrist_name, hand_name = names
+        upper_head, upper_tail, _upper_length = segments[upper_name]
+        elbow_head, elbow_tail, _elbow_length = segments[elbow_name]
+        wrist_head, wrist_tail, _wrist_length = segments[wrist_name]
+        hand_head, hand_mid, _hand_length = segments[hand_name]
+        hand_tip = hand_head + (hand_mid - hand_head) * 2.0
+        arm_width = max(0.09, 0.055 * height_scale)
+        hand_width = 0.09
+        chain = [
+            (upper_name, upper_head, upper_tail, arm_width, 0.04, 0.04),
+            (elbow_name, elbow_head, elbow_tail, arm_width, 0.04, 0.04),
+            (wrist_name, wrist_head, wrist_tail, arm_width, 0.04, 0.00),
+            (hand_name, hand_head, hand_tip, hand_width, 0.00, 0.15),
+        ]
+        for bone_name, start, end, half_width, start_pad, end_pad in chain:
+            if point_in_segment_corridor(point, start, end, half_width, start_pad, end_pad):
+                return [(bone_name, 1.0)]
+        return [("spine", 1.0)]
+
+    if region in ("right_leg", "left_leg"):
+        side = "right" if region == "right_leg" else "left"
+        knee_name = f"knee_{side}"
+        ankle_name = f"ankle_{side}"
+        foot_name = f"foot_{side}"
+        if any(name not in segments for name in (knee_name, ankle_name, foot_name)):
+            return None
+        knee_head, knee_tail, _knee_length = segments[knee_name]
+        ankle_head, ankle_tail, _ankle_length = segments[ankle_name]
+        foot_head, _foot_tail, _foot_length = segments[foot_name]
+
+        front_axis = Vector((0.0, -1.0, 0.0))
+        side_axis = Vector((1.0, 0.0, 0.0))
+        relative_foot = point - foot_head
+        foot_forward = relative_foot.dot(front_axis)
+        foot_side = abs(relative_foot.dot(side_axis))
+        toe_length = max(0.24, 0.15 * height_scale)
+        heel_allowance = max(0.16, 0.10 * height_scale)
+        foot_half_width = max(0.12, 0.07 * height_scale)
+        if (
+            -heel_allowance <= foot_forward <= toe_length
+            and foot_side <= foot_half_width
+            and point.z <= ankle_tail.z + 0.01
+        ):
+            return [(foot_name, 1.0)]
+
+        shin_width = max(0.10, 0.065 * height_scale)
+        thigh_width = max(0.12, 0.08 * height_scale)
+        if point_in_segment_corridor(point, ankle_head, ankle_tail, shin_width, 0.00, 0.03):
+            return [(ankle_name, 1.0)]
+        if point_in_segment_corridor(point, knee_head, knee_tail, thigh_width, 0.02, 0.02):
+            return [(knee_name, 1.0)]
+        return [("spine", 1.0)]
+
+    return None
+
+
 def hip_root_transition_weights(
     point: Vector,
     region: str,
@@ -1471,6 +1557,7 @@ def cleanup_weights_with_influence_masks(
         region = preferred_influence_region(point, vertex.index, region_distances, segments)
         allowed = allowed_bones_for_region(region)
         current: list[tuple[str, float]] = []
+        subdivision = limb_subdivision_weights(point, region, segments)
         hip_transition = hip_root_transition_weights(point, region, segments)
         distal_leg = distal_leg_override_weights(point, region, segments)
         for group_ref in vertex.groups:
@@ -1478,7 +1565,9 @@ def cleanup_weights_with_influence_masks(
             if group.name in allowed and group.name in group_map and group_ref.weight > 1e-5:
                 current.append((group.name, group_ref.weight))
 
-        if distal_leg:
+        if subdivision:
+            current = subdivision
+        elif distal_leg:
             current = distal_leg
         elif hip_transition:
             current = hip_transition
@@ -1498,7 +1587,7 @@ def cleanup_weights_with_influence_masks(
                 fallback_bone = f"knee_{'right' if region == 'right_leg' else 'left'}"
             current = [(fallback_bone, 1.0)] if fallback_bone in segments else []
 
-        if weight_style == "doll" and current and not hip_transition and not distal_leg:
+        if weight_style == "doll" and current and not subdivision and not hip_transition and not distal_leg:
             current = [max(current, key=lambda item: item[1])]
 
         total = sum(weight for _bone_name, weight in current)
@@ -1708,12 +1797,16 @@ def assign_smpl_transfer_weights(
         point = mesh_object.matrix_world @ vertex.co
         region = preferred_influence_region(point, vertex.index, region_distances, segments)
         allowed = allowed_bones_for_region(region)
+        subdivision = limb_subdivision_weights(point, region, segments)
         hip_transition = hip_root_transition_weights(point, region, segments)
         distal_leg = distal_leg_override_weights(point, region, segments)
         nearest = smpl_bvh.find_nearest(point)
         raw_blended: list[tuple[str, float]] = []
         reason = ""
-        if nearest is None:
+        if subdivision:
+            reason = "limb_subdivision"
+            blended = subdivision
+        elif nearest is None:
             reason = "no_smpl_nearest"
             blended = distal_leg or hip_transition or fallback_region_weights(point, allowed, segments)
         else:
@@ -1769,7 +1862,7 @@ def assign_smpl_transfer_weights(
             blended = [(fallback_bone, 1.0)] if fallback_bone in segments else []
             reason = reason or "terminal_hard_fallback"
 
-        if weight_style == "doll" and blended and not hip_transition and not distal_leg:
+        if weight_style == "doll" and blended and not subdivision and not hip_transition and not distal_leg:
             blended = [max(blended, key=lambda item: item[1])]
 
         if reason:
