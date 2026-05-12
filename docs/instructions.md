@@ -261,6 +261,48 @@ When changing skeleton or weighting logic:
 
 Use `run_full_pipeline.bat` after individual stages are behaving correctly.
 
+## Topcode Pose Matching
+
+To move generated rigs toward the same general limb pose as sample avatar
+`1039A.obj`, run:
+
+```bat
+scripts\run_pose_match_topcodes.bat
+```
+
+To use another sample avatar from `input\`, pass its filename or stem:
+
+```bat
+scripts\run_pose_match_topcodes.bat 1007A.obj
+```
+
+This stage reads source OBJ topcodes, derives the same landmarks as
+`skeleton.py`, compares limb directions in a body-relative frame, then also
+uses arm/leg chain targets so elbows, hands, knees, and feet move toward the
+same relative locations as the sample. It applies only a partial correction to
+the rigged `.blend` files from `output\armature_weights`. It does not copy
+metric joint positions from the sample, so body proportions remain
+avatar-specific.
+
+Outputs:
+
+```text
+output/pose_matched/
+  Posed .blend files and pose_match_metrics.csv.
+
+output/pose_matched_obj/
+  Posed OBJ exports.
+```
+
+The main tuning values live in `scripts\run_pose_match_topcodes.bat`:
+
+```text
+--strength 0.65       Partial match amount. 0 keeps original pose; 1 copies angles.
+--chain-target-strength 0.45
+                      Extra pull toward sample joint/end-effector locations.
+--max-angle-deg 35    Safety cap for any one bone rotation.
+```
+
 ## Outputs To Check
 
 Skeleton creation report:
