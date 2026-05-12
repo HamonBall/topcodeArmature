@@ -29,9 +29,11 @@ import skeleton as rig
 DETAILED_REGIONS = [
     "torso",
     "right_upper_arm",
+    "right_armpit",
     "right_forearm",
     "right_hand",
     "left_upper_arm",
+    "left_armpit",
     "left_forearm",
     "left_hand",
     "right_thigh",
@@ -53,9 +55,11 @@ AGGREGATE_REGIONS = [
 REGION_COLORS = {
     "torso": (0.78, 0.78, 0.78, 1.0),
     "right_upper_arm": (0.95, 0.34, 0.28, 1.0),
+    "right_armpit": (1.00, 0.05, 0.60, 1.0),
     "right_forearm": (0.95, 0.55, 0.25, 1.0),
     "right_hand": (1.00, 0.80, 0.25, 1.0),
     "left_upper_arm": (0.25, 0.48, 0.95, 1.0),
+    "left_armpit": (0.55, 0.10, 1.00, 1.0),
     "left_forearm": (0.25, 0.70, 0.95, 1.0),
     "left_hand": (0.25, 0.90, 1.00, 1.0),
     "right_thigh": (0.48, 0.80, 0.35, 1.0),
@@ -70,6 +74,7 @@ DEBUG_COLORS = {
     "armpit_topcode": (1.0, 0.05, 0.05, 1.0),
     "armpit_midpoint": (1.0, 0.9, 0.05, 1.0),
     "upper_arm_projection": (0.05, 1.0, 0.2, 1.0),
+    "armpit_cut": (0.75, 0.05, 1.0, 1.0),
     "projection_line": (1.0, 1.0, 1.0, 1.0),
     "segmentation_boundary": (0.0, 0.0, 0.0, 1.0),
 }
@@ -102,9 +107,9 @@ def parse_args() -> argparse.Namespace:
 def aggregate_region(region: str) -> str:
     if region == "torso":
         return "torso"
-    if region.startswith("right_") and region in {"right_upper_arm", "right_forearm", "right_hand"}:
+    if region.startswith("right_") and region in {"right_upper_arm", "right_armpit", "right_forearm", "right_hand"}:
         return "right_arm"
-    if region.startswith("left_") and region in {"left_upper_arm", "left_forearm", "left_hand"}:
+    if region.startswith("left_") and region in {"left_upper_arm", "left_armpit", "left_forearm", "left_hand"}:
         return "left_arm"
     if region.startswith("right_"):
         return "right_leg"
@@ -269,25 +274,193 @@ def proxy_side_allowed(
     return side_factor * rig.signed_side_value(point, center_x, right_sign) >= -margin
 
 
+def armpit_topcode_specs() -> dict[str, dict[str, int]]:
+    return {
+        "right": {"shoulder": 61, "front": 87, "back": 91},
+        "left": {"shoulder": 79, "front": 93, "back": 103},
+    }
+
+
+def percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    sorted_values = sorted(values)
+    index = max(0, min(len(sorted_values) - 1, int(round((len(sorted_values) - 1) * fraction))))
+    return sorted_values[index]
+
+
+def estimate_armpit_cuts(
+    vertices: list[Vector],
+    topcodes: dict[int, Vector],
+    landmarks: dict[str, Vector],
+    segments: dict[str, tuple[Vector, Vector, float]],
+) -> dict[str, dict[str, object]]:
+    cuts: dict[str, dict[str, object]] = {}
+    height_scale = rig.body_height_scale(segments)
+    center_x = rig.body_center_x(segments)
+    right_sign = rig.rig_side_sign(segments)
+    for side, codes in armpit_topcode_specs().items():
+        if any(code not in topcodes for code in codes.values()) or f"upper_arm_{side}" not in landmarks:
+            continue
+        front = topcodes[codes["front"]]
+        back = topcodes[codes["back"]]
+        shoulder = topcodes[codes["shoulder"]]
+        midpoint = (front + back) * 0.5
+        projection = landmarks[f"upper_arm_{side}"]
+        outward = projection - midpoint
+        outward_length = outward.length
+        if outward_length <= 1e-6:
+            continue
+        outward.normalize()
+
+        front_back = back - front
+        front_back_length = front_back.length
+        if front_back_length <= 1e-6:
+            front_back = Vector((0.0, 1.0, 0.0))
+            front_back_length = 0.08 * height_scale
+        else:
+            front_back.normalize()
+
+        side_factor = 1.0 if side == "right" else -1.0
+        candidates: list[float] = []
+        band_half_width = max(0.08 * height_scale, front_back_length * 0.95)
+        min_z = min(midpoint.z, shoulder.z) - 0.12 * height_scale
+        max_z = max(midpoint.z, shoulder.z) + 0.10 * height_scale
+        for vertex in vertices:
+            if not (min_z <= vertex.z <= max_z):
+                continue
+            if side_factor * rig.signed_side_value(vertex, center_x, right_sign) < -0.03 * height_scale:
+                continue
+            local = vertex - midpoint
+            if abs(local.dot(front_back)) > band_half_width:
+                continue
+            t = local.dot(outward)
+            if -0.08 * height_scale <= t <= outward_length * 1.25:
+                candidates.append(t)
+
+        positive = [value for value in candidates if value >= 0.0]
+        if len(positive) >= 20:
+            raw_cut = percentile(positive, 0.14)
+        else:
+            raw_cut = outward_length * 0.12
+        cut = max(0.010 * height_scale, min(raw_cut, outward_length * 0.32))
+        cuts[side] = {
+            "midpoint": midpoint,
+            "front": front,
+            "back": back,
+            "shoulder": shoulder,
+            "projection": projection,
+            "outward": outward,
+            "front_back": front_back,
+            "front_back_length": front_back_length,
+            "band_half_width": band_half_width,
+            "min_z": min_z,
+            "max_z": max_z,
+            "cut": cut,
+            "candidate_count": len(candidates),
+        }
+    return cuts
+
+
+def armpit_cut_allows_arm(point: Vector, side: str, armpit_cuts: dict[str, dict[str, object]]) -> bool:
+    cut = armpit_cuts.get(side)
+    if cut is None:
+        return True
+    midpoint = cut["midpoint"]
+    outward = cut["outward"]
+    front_back = cut["front_back"]
+    band_half_width = float(cut["band_half_width"])
+    min_z = float(cut["min_z"])
+    max_z = float(cut["max_z"])
+    local = point - midpoint
+    if not (min_z <= point.z <= max_z):
+        return True
+    if abs(local.dot(front_back)) > band_half_width:
+        return True
+    return local.dot(outward) >= float(cut["cut"])
+
+
+def point_in_armpit_zone(
+    point: Vector,
+    side: str,
+    segments: dict[str, tuple[Vector, Vector, float]],
+    armpit_cuts: dict[str, dict[str, object]] | None,
+) -> bool:
+    if armpit_cuts is None:
+        return False
+    cut = armpit_cuts.get(side)
+    if cut is None:
+        return False
+
+    height_scale = rig.body_height_scale(segments)
+    center_x = rig.body_center_x(segments)
+    right_sign = rig.rig_side_sign(segments)
+    side_factor = 1.0 if side == "right" else -1.0
+    if side_factor * rig.signed_side_value(point, center_x, right_sign) < -0.015 * height_scale:
+        return False
+
+    midpoint = cut["midpoint"]
+    outward = cut["outward"]
+    front_back = cut["front_back"]
+    local = point - midpoint
+    projection_distance = (cut["projection"] - midpoint).length
+    band_half_width = min(
+        float(cut["band_half_width"]) * 0.52,
+        max(0.045 * height_scale, 0.36 * projection_distance),
+    )
+    if abs(local.dot(front_back)) > band_half_width:
+        return False
+
+    vertical_margin = max(0.045 * height_scale, 0.22 * projection_distance)
+    min_z = min(cut["front"].z, cut["back"].z, cut["shoulder"].z) - vertical_margin
+    max_z = max(cut["front"].z, cut["back"].z, cut["shoulder"].z) + vertical_margin
+    if not (min_z <= point.z <= max_z):
+        return False
+
+    outward_value = local.dot(outward)
+    cut_value = float(cut["cut"])
+    inner_margin = max(0.012 * height_scale, 0.045 * projection_distance)
+    outer_margin = max(0.020 * height_scale, 0.075 * projection_distance)
+    if not (cut_value - inner_margin <= outward_value <= cut_value + outer_margin):
+        return False
+
+    upper_name = f"upper_arm_{side}"
+    elbow_name = f"elbow_{side}"
+    if upper_name not in segments or elbow_name not in segments:
+        return True
+    upper_distance = min(
+        rig.point_to_segment_distance(point, segments[upper_name][0], segments[upper_name][1]),
+        rig.point_to_segment_distance(point, segments[elbow_name][0], segments[elbow_name][1]),
+    )
+    outer_arm_distance = (point - cut["projection"]).length
+    torso_distance = abs(outward_value)
+    if outer_arm_distance < torso_distance * 0.65:
+        return False
+    return upper_distance <= max(0.115, 0.070 * height_scale)
+
+
 def proxy_arm_score(
     point: Vector,
     side: str,
     region: str,
     topcodes: dict[int, Vector],
     segments: dict[str, tuple[Vector, Vector, float]],
+    armpit_cuts: dict[str, dict[str, object]] | None = None,
 ) -> float:
     height_scale = rig.body_height_scale(segments)
     if not proxy_side_allowed(point, side, segments, 0.015 * height_scale):
         return float("inf")
     if region != "hand" and not rig.armpit_plane_allows_arm(point, side, topcodes, segments):
         return float("inf")
+    if region == "upper_arm" and armpit_cuts is not None and not armpit_cut_allows_arm(point, side, armpit_cuts):
+        return 3.5
 
     if region == "upper_arm":
         names = (f"upper_arm_{side}", f"elbow_{side}")
-        radius = max(0.145, 0.080 * height_scale)
+        radius = max(0.165, 0.095 * height_scale)
     elif region == "forearm":
         names = (f"wrist_{side}",)
-        radius = max(0.110, 0.060 * height_scale)
+        radius = max(0.130, 0.072 * height_scale)
     else:
         return 0.0 if point_in_hand_box(point, side, segments) else float("inf")
 
@@ -376,21 +549,26 @@ def classify_vertex_proxy(
     point: Vector,
     topcodes: dict[int, Vector],
     segments: dict[str, tuple[Vector, Vector, float]],
+    armpit_cuts: dict[str, dict[str, object]] | None = None,
 ) -> str:
+    for side in ("right", "left"):
+        if point_in_armpit_zone(point, side, segments, armpit_cuts):
+            return f"{side}_armpit"
+
     scores: list[tuple[str, float]] = [("torso", proxy_torso_score(point, segments))]
     for side in ("right", "left"):
         scores.extend(
             [
                 (f"{side}_hand", proxy_arm_score(point, side, "hand", topcodes, segments)),
-                (f"{side}_forearm", proxy_arm_score(point, side, "forearm", topcodes, segments)),
-                (f"{side}_upper_arm", proxy_arm_score(point, side, "upper_arm", topcodes, segments)),
+                (f"{side}_forearm", proxy_arm_score(point, side, "forearm", topcodes, segments, armpit_cuts)),
+                (f"{side}_upper_arm", proxy_arm_score(point, side, "upper_arm", topcodes, segments, armpit_cuts)),
                 (f"{side}_foot", proxy_leg_score(point, side, "foot", segments)),
                 (f"{side}_shin", proxy_leg_score(point, side, "shin", segments)),
                 (f"{side}_thigh", proxy_leg_score(point, side, "thigh", segments)),
             ]
         )
     region, score = min(scores, key=lambda item: item[1])
-    return region if score < 1.35 else "torso"
+    return region if score < 1.65 else "torso"
 
 
 def classify_arm_point(
@@ -853,15 +1031,12 @@ def add_armpit_debug_objects(
     topcodes: dict[int, Vector],
     landmarks: dict[str, Vector],
     segments: dict[str, tuple[Vector, Vector, float]],
+    armpit_cuts: dict[str, dict[str, object]] | None = None,
 ) -> None:
     height_scale = rig.body_height_scale(segments)
     topcode_radius = max(0.012, 0.006 * height_scale)
     projection_radius = max(0.018, 0.009 * height_scale)
-    specs = {
-        "right": {"shoulder": 61, "front": 87, "back": 91},
-        "left": {"shoulder": 79, "front": 93, "back": 103},
-    }
-    for side, codes in specs.items():
+    for side, codes in armpit_topcode_specs().items():
         missing = [code for code in codes.values() if code not in topcodes]
         if missing or f"upper_arm_{side}" not in landmarks:
             continue
@@ -878,6 +1053,14 @@ def add_armpit_debug_objects(
         add_debug_line(f"DBG_{side}_armpit_front_back", front, back, "projection_line")
         add_debug_line(f"DBG_{side}_armpit_midpoint_to_projection", midpoint, projection, "projection_line")
         add_debug_line(f"DBG_{side}_shoulder_to_projection", shoulder, projection, "projection_line")
+        cut = armpit_cuts.get(side) if armpit_cuts is not None else None
+        if cut is not None:
+            cut_mid = cut["midpoint"] + cut["outward"] * float(cut["cut"])
+            half_width = float(cut["band_half_width"])
+            cut_start = cut_mid - cut["front_back"] * half_width
+            cut_end = cut_mid + cut["front_back"] * half_width
+            add_debug_sphere(f"DBG_{side}_armpit_cut_midpoint", cut_mid, projection_radius, "armpit_cut")
+            add_debug_line(f"DBG_{side}_armpit_cut_line", cut_start, cut_end, "armpit_cut")
 
 
 def add_segmentation_boundary_edges(
@@ -934,9 +1117,10 @@ def process_avatar(obj_path: Path, output_dir: Path, method: str) -> dict[str, s
     topcodes = rig.topcodes_from_markers(markers, vertices)
     landmarks = rig.derive_landmarks(vertices, bvh, topcodes)
     segments = make_segments_from_landmarks(landmarks)
+    armpit_cuts = estimate_armpit_cuts(vertices, topcodes, landmarks, segments)
 
     if method == "proxy":
-        regions = [classify_vertex_proxy(point, topcodes, segments) for point in vertices]
+        regions = [classify_vertex_proxy(point, topcodes, segments, armpit_cuts) for point in vertices]
     elif method == "grow":
         aggregate_regions = grow_aggregate_regions(mesh_object, vertices, topcodes, segments)
         regions = [
@@ -947,7 +1131,7 @@ def process_avatar(obj_path: Path, output_dir: Path, method: str) -> dict[str, s
         regions = [classify_vertex(point, topcodes, segments) for point in vertices]
     assign_segmentation_groups(mesh_object, regions)
     assign_region_materials(mesh_object, regions)
-    add_armpit_debug_objects(topcodes, landmarks, segments)
+    add_armpit_debug_objects(topcodes, landmarks, segments, armpit_cuts)
     add_segmentation_boundary_edges(mesh_object, regions)
     rig.attach_topcodes(mesh_object, topcodes)
 
