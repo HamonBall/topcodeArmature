@@ -6,12 +6,12 @@ Run from Blender in background mode:
 
     blender --background --python skeleton_rig.py -- \
         --input-dir "C:\path\to\armature\input" \
-        --output-dir "C:\path\to\armature\output\armature_smooth"
+        --output-dir "C:\path\to\armature\output\armature_weights"
 
 The script reads `# topcode_marker <id>` comments directly from each OBJ,
-imports the mesh into Blender, derives the armature landmarks described in
-`instructions.md`, creates a consistent armature, parents the mesh with
-automatic weights, and saves one `.blend` file per source OBJ.
+imports the mesh into Blender, derives armature landmarks from topcodes,
+creates a consistent armature, parents the mesh with deterministic weights,
+and saves one `.blend` file per source OBJ.
 """
 
 from __future__ import annotations
@@ -73,6 +73,7 @@ BONE_NAMES = [
 ]
 
 TOPCODE_RE = re.compile(r"^#\s*topcode_marker\s+(\d+)\s*$")
+ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -88,23 +89,17 @@ def blender_args() -> list[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", type=Path, default=script_dir / "input")
+    parser.add_argument("--input-dir", type=Path, default=ROOT_DIR / "input")
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=script_dir / "output" / "armature_smooth",
-    )
-    parser.add_argument(
-        "--obj-output-dir",
-        type=Path,
-        default=script_dir / "output" / "output_smooth",
+        default=ROOT_DIR / "output" / "armature_weights",
     )
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=script_dir / "output" / "armature_smooth" / "skeleton_report.csv",
+        default=ROOT_DIR / "output" / "armature_weights" / "skeleton_report.csv",
     )
     parser.add_argument(
         "--weight-method",
@@ -1829,54 +1824,6 @@ def deterministic_vertex_weights(
     return region, normalized
 
 
-def write_weight_audit(
-    mesh_object: bpy.types.Object,
-    armature_object: bpy.types.Object,
-    method_name: str,
-) -> None:
-    audit_dir = Path(__file__).resolve().parent / "output" / "weight_audit"
-    audit_dir.mkdir(parents=True, exist_ok=True)
-    report_path = audit_dir / f"{mesh_object.name}_weights.csv"
-    segments = deform_bone_segments(armature_object)
-    center_x = body_center_x(segments)
-    right_sign = rig_side_sign(segments)
-    counts = {bone_name: 0 for bone_name in BONE_NAMES}
-    unweighted = 0
-    multi_influence = 0
-    wrong_side = 0
-
-    for vertex in mesh_object.data.vertices:
-        influences = [
-            (mesh_object.vertex_groups[group_ref.group].name, group_ref.weight)
-            for group_ref in vertex.groups
-            if mesh_object.vertex_groups[group_ref.group].name in BONE_NAMES and group_ref.weight > 1e-5
-        ]
-        if not influences:
-            unweighted += 1
-            continue
-        if len(influences) > 1:
-            multi_influence += 1
-        owner = max(influences, key=lambda item: item[1])[0]
-        counts[owner] += 1
-        point = mesh_object.matrix_world @ vertex.co
-        side_value = signed_side_value(point, center_x, right_sign)
-        if "_right" in owner and side_value < -0.02:
-            wrong_side += 1
-        if "_left" in owner and side_value > 0.02:
-            wrong_side += 1
-
-    with report_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["metric", "value", "method"])
-        writer.writeheader()
-        writer.writerow({"metric": "method", "value": method_name, "method": method_name})
-        writer.writerow({"metric": "total_vertices", "value": len(mesh_object.data.vertices), "method": method_name})
-        writer.writerow({"metric": "unweighted_vertices", "value": unweighted, "method": method_name})
-        writer.writerow({"metric": "multi_influence_vertices", "value": multi_influence, "method": method_name})
-        writer.writerow({"metric": "wrong_side_vertices", "value": wrong_side, "method": method_name})
-        for bone_name, count in counts.items():
-            writer.writerow({"metric": f"bone_vertices:{bone_name}", "value": count, "method": method_name})
-
-
 def cleanup_weights_with_influence_masks(
     mesh_object: bpy.types.Object,
     armature_object: bpy.types.Object,
@@ -2059,7 +2006,6 @@ def assign_deterministic_weights(
     modifier.object = armature_object
     mesh_object.parent = armature_object
     method_name = f"deterministic_{weight_style}_body_part_weights"
-    write_weight_audit(mesh_object, armature_object, method_name)
     return method_name
 
 
@@ -2176,9 +2122,7 @@ def parent_with_weights(
     if weight_method == "deterministic":
         return assign_deterministic_weights(mesh_object, armature_object, weight_style, topcodes)
     if weight_method == "legacy":
-        method = parent_with_legacy_weights(mesh_object, armature_object, weight_style)
-        write_weight_audit(mesh_object, armature_object, method)
-        return method
+        return parent_with_legacy_weights(mesh_object, armature_object, weight_style)
     raise ValueError(f"Unsupported weight method: {weight_method}")
 
 
@@ -2196,34 +2140,9 @@ def save_blend(output_path: Path) -> None:
     bpy.ops.wm.save_as_mainfile(filepath=str(output_path))
 
 
-def export_obj(mesh_object: bpy.types.Object, output_path: Path) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.object.select_all(action="DESELECT")
-    mesh_object.select_set(True)
-    bpy.context.view_layer.objects.active = mesh_object
-
-    if hasattr(bpy.ops.wm, "obj_export"):
-        bpy.ops.wm.obj_export(
-            filepath=str(output_path),
-            export_selected_objects=True,
-            export_materials=False,
-            forward_axis="NEGATIVE_Y",
-            up_axis="Z",
-        )
-    else:
-        bpy.ops.export_scene.obj(
-            filepath=str(output_path),
-            use_selection=True,
-            use_materials=False,
-            axis_forward="-Y",
-            axis_up="Z",
-        )
-
-
 def process_avatar(
     obj_path: Path,
     output_dir: Path,
-    obj_output_dir: Path,
     weight_method: str,
     enable_ik_controls: bool,
     weight_style: str,
@@ -2250,8 +2169,6 @@ def process_avatar(
     attach_topcodes(mesh_object, topcodes)
 
     blend_path = output_dir / f"{obj_path.stem}.blend"
-    exported_obj_path = obj_output_dir / f"{obj_path.stem}.obj"
-    export_obj(mesh_object, exported_obj_path)
     save_blend(blend_path)
 
     return {
@@ -2261,7 +2178,7 @@ def process_avatar(
         "bone_count": str(len(BONE_NAMES)),
         "weight_method": weight_method_used,
         "output_path": str(blend_path),
-        "warnings": f"exported_obj={exported_obj_path};ik_controls={control_count}",
+        "warnings": f"ik_controls={control_count}",
     }
 
 
@@ -2300,7 +2217,6 @@ def main() -> int:
     args = parse_args()
     input_dir = args.input_dir.resolve()
     output_dir = args.output_dir.resolve()
-    obj_output_dir = args.obj_output_dir.resolve()
     report_path = args.report_path.resolve()
 
     if not input_dir.exists():
@@ -2319,7 +2235,6 @@ def main() -> int:
             row = process_avatar(
                 obj_path,
                 output_dir,
-                obj_output_dir,
                 args.weight_method,
                 args.enable_ik_controls,
                 args.weight_style,

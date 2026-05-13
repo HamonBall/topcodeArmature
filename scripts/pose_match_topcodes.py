@@ -9,7 +9,7 @@ rotation to matching armature bones.
 
 Example:
 
-    blender --background --python pose_match_topcodes.py -- \
+    blender --background --python scripts\pose_match_topcodes.py -- \
         --input-dir "C:\path\to\armature\input" \
         --blend-dir "C:\path\to\armature\output\armature_weights" \
         --output-dir "C:\path\to\armature\output\pose_matched" \
@@ -32,6 +32,7 @@ from mathutils import Quaternion, Vector
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+ROOT_DIR = SCRIPT_DIR.parent
 
 import skeleton as rig
 
@@ -137,31 +138,30 @@ def blender_args() -> list[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", type=Path, default=script_dir / "input")
+    parser.add_argument("--input-dir", type=Path, default=ROOT_DIR / "input")
     parser.add_argument(
         "--blend-dir",
         type=Path,
-        default=script_dir / "output" / "armature_weights",
+        default=ROOT_DIR / "output" / "armature_weights",
         help="Directory with rigged .blend files from skeleton.py.",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=script_dir / "output" / "pose_matched",
+        default=ROOT_DIR / "output" / "pose_matched",
         help="Directory for posed .blend files.",
     )
     parser.add_argument(
         "--obj-output-dir",
         type=Path,
-        default=script_dir / "output" / "pose_matched_obj",
+        default=ROOT_DIR / "output" / "pose_matched_obj",
         help="Directory for posed OBJ exports.",
     )
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=script_dir / "output" / "pose_matched" / "pose_match_metrics.csv",
+        default=ROOT_DIR / "output" / "pose_matched" / "pose_match_metrics.csv",
     )
     parser.add_argument(
         "--reference",
