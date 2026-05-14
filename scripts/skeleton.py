@@ -118,6 +118,12 @@ def parse_args() -> argparse.Namespace:
         default="doll",
         help="doll assigns one dominant deform bone per vertex after region cleanup; smooth preserves blended weights.",
     )
+    parser.add_argument(
+        "--landmark-overrides",
+        type=Path,
+        default=ROOT_DIR / "landmark_overrides.csv",
+        help="Optional CSV with columns avatar,landmark,x,y,z for manual landmark fixes.",
+    )
     return parser.parse_args(blender_args())
 
 
@@ -146,6 +152,55 @@ def parse_obj_topcodes(obj_path: Path) -> list[TopcodeMarker]:
             pending_topcode = None
 
     return markers
+
+
+def parse_landmark_overrides(path: Path) -> dict[str, dict[str, Vector]]:
+    if not path.exists():
+        return {}
+
+    overrides: dict[str, dict[str, Vector]] = {}
+    with path.open("r", newline="", encoding="utf-8", errors="replace") as handle:
+        reader = csv.DictReader(handle)
+        required = {"avatar", "landmark", "x", "y", "z"}
+        if reader.fieldnames is None or not required.issubset(set(reader.fieldnames)):
+            raise ValueError(
+                f"{path} must contain columns: avatar,landmark,x,y,z"
+            )
+        for row in reader:
+            avatar = (row.get("avatar") or "").strip()
+            landmark = (row.get("landmark") or "").strip()
+            if not avatar or not landmark:
+                continue
+            try:
+                point = Vector((
+                    float(row["x"]),
+                    float(row["y"]),
+                    float(row["z"]),
+                ))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid landmark override for {avatar}:{landmark}"
+                ) from exc
+            overrides.setdefault(avatar, {})[landmark] = point
+    return overrides
+
+
+def apply_landmark_overrides(
+    avatar_name: str,
+    landmarks: dict[str, Vector],
+    overrides: dict[str, dict[str, Vector]],
+) -> list[str]:
+    avatar_overrides = overrides.get(avatar_name) or overrides.get(Path(avatar_name).stem)
+    if not avatar_overrides:
+        return []
+
+    applied: list[str] = []
+    for landmark, point in avatar_overrides.items():
+        if landmark not in landmarks:
+            raise ValueError(f"Unknown landmark override: {avatar_name}:{landmark}")
+        landmarks[landmark] = point.copy()
+        applied.append(landmark)
+    return applied
 
 
 def clear_scene() -> None:
@@ -1912,6 +1967,56 @@ def weight_stats(mesh_object: bpy.types.Object) -> tuple[int, int, float]:
     return weighted_vertices, total_vertices, avg_influences
 
 
+def validation_warnings(
+    mesh_object: bpy.types.Object,
+    armature_object: bpy.types.Object,
+    topcodes: dict[int, Vector],
+) -> list[str]:
+    warnings: list[str] = []
+    weighted_vertices, total_vertices, _avg_influences = weight_stats(mesh_object)
+    unweighted_vertices = total_vertices - weighted_vertices
+    if unweighted_vertices:
+        warnings.append(f"unweighted_vertices={unweighted_vertices}")
+
+    segments = deform_bone_segments(armature_object)
+    center_x = body_center_x(segments)
+    right_sign = detect_side_sign(topcodes)
+    height_scale = body_height_scale(segments)
+    lateral_margin = max(0.010, 0.008 * height_scale)
+
+    for side, side_factor in (("right", 1.0), ("left", -1.0)):
+        shoulder = segments.get(f"shoulder_{side}")
+        upper = segments.get(f"upper_arm_{side}")
+        elbow = segments.get(f"elbow_{side}")
+        wrist = segments.get(f"wrist_{side}")
+        if upper is not None:
+            upper_head_lateral = side_factor * signed_side_value(upper[0], center_x, right_sign)
+            upper_tail_lateral = side_factor * signed_side_value(upper[1], center_x, right_sign)
+            if upper_tail_lateral + lateral_margin < upper_head_lateral:
+                warnings.append(f"{side}_upper_arm_points_inward")
+        if shoulder is not None and upper is not None and elbow is not None:
+            upper_length = (upper[1] - upper[0]).length
+            elbow_length = (elbow[1] - elbow[0]).length
+            if upper_length < max(0.025, 0.018 * height_scale):
+                warnings.append(f"{side}_upper_arm_too_short")
+            if elbow_length < max(0.025, 0.018 * height_scale):
+                warnings.append(f"{side}_elbow_too_short")
+        if elbow is not None and wrist is not None:
+            wrist_length = (wrist[1] - wrist[0]).length
+            if wrist_length < max(0.025, 0.018 * height_scale):
+                warnings.append(f"{side}_wrist_too_short")
+
+    for side in ("right", "left"):
+        knee = segments.get(f"knee_{side}")
+        ankle = segments.get(f"ankle_{side}")
+        if knee is not None and knee[1].z > knee[0].z + max(0.010, 0.006 * height_scale):
+            warnings.append(f"{side}_knee_points_up")
+        if ankle is not None and ankle[1].z > ankle[0].z + max(0.010, 0.006 * height_scale):
+            warnings.append(f"{side}_ankle_points_up")
+
+    return warnings
+
+
 def assign_distance_weights(mesh_object: bpy.types.Object, armature_object: bpy.types.Object) -> str:
     segments = deform_bone_segments(armature_object)
     group_map = {}
@@ -2146,6 +2251,7 @@ def process_avatar(
     weight_method: str,
     enable_ik_controls: bool,
     weight_style: str,
+    landmark_overrides: dict[str, dict[str, Vector]],
 ) -> dict[str, str]:
     clear_scene()
     markers = parse_obj_topcodes(obj_path)
@@ -2156,6 +2262,7 @@ def process_avatar(
     bvh = build_bvh(mesh_object)
     topcodes = topcodes_from_markers(markers, vertices)
     landmarks = derive_landmarks(vertices, bvh, topcodes)
+    applied_overrides = apply_landmark_overrides(obj_path.name, landmarks, landmark_overrides)
     armature_object = create_armature(obj_path.stem, landmarks)
     control_count = add_doll_ik_controls(armature_object) if enable_ik_controls else 0
     weight_method_used = parent_with_weights(
@@ -2167,6 +2274,13 @@ def process_avatar(
     )
     lock_deform_bone_locations(armature_object)
     attach_topcodes(mesh_object, topcodes)
+    weighted_vertices, total_vertices, avg_influences = weight_stats(mesh_object)
+    unweighted_vertices = total_vertices - weighted_vertices
+    validation = validation_warnings(mesh_object, armature_object, topcodes)
+    warning_parts = [f"ik_controls={control_count}"]
+    if applied_overrides:
+        warning_parts.append(f"landmark_overrides={'+'.join(sorted(applied_overrides))}")
+    warning_parts.extend(validation)
 
     blend_path = output_dir / f"{obj_path.stem}.blend"
     save_blend(blend_path)
@@ -2177,8 +2291,11 @@ def process_avatar(
         "topcodes_found": str(len(markers)),
         "bone_count": str(len(BONE_NAMES)),
         "weight_method": weight_method_used,
+        "unweighted_vertices": str(unweighted_vertices),
+        "avg_influences": f"{avg_influences:.3f}",
+        "validation_warnings": ";".join(validation),
         "output_path": str(blend_path),
-        "warnings": f"ik_controls={control_count}",
+        "warnings": ";".join(warning_parts),
     }
 
 
@@ -2189,6 +2306,9 @@ def error_row(obj_path: Path, message: str) -> dict[str, str]:
         "topcodes_found": "",
         "bone_count": "",
         "weight_method": "",
+        "unweighted_vertices": "",
+        "avg_influences": "",
+        "validation_warnings": "",
         "output_path": "",
         "warnings": message,
     }
@@ -2205,6 +2325,9 @@ def write_report(report_path: Path, rows: list[dict[str, str]]) -> None:
                 "topcodes_found",
                 "bone_count",
                 "weight_method",
+                "unweighted_vertices",
+                "avg_influences",
+                "validation_warnings",
                 "output_path",
                 "warnings",
             ],
@@ -2218,6 +2341,7 @@ def main() -> int:
     input_dir = args.input_dir.resolve()
     output_dir = args.output_dir.resolve()
     report_path = args.report_path.resolve()
+    landmark_overrides = parse_landmark_overrides(args.landmark_overrides.resolve())
 
     if not input_dir.exists():
         print(f"Input directory does not exist: {input_dir}")
@@ -2238,6 +2362,7 @@ def main() -> int:
                 args.weight_method,
                 args.enable_ik_controls,
                 args.weight_style,
+                landmark_overrides,
             )
             print(f"[rig] Saved {row['output_path']}")
         except Exception as exc:  # noqa: BLE001
