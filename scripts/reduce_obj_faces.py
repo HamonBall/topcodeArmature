@@ -195,15 +195,42 @@ def import_obj(obj_path: Path) -> bpy.types.Object:
     return mesh_object
 
 
+def mesh_face_count(mesh_object: bpy.types.Object) -> int:
+    bpy.context.view_layer.update()
+    return len(mesh_object.data.polygons)
+
+
 def decimate_mesh(mesh_object: bpy.types.Object, ratio: float) -> None:
     bpy.ops.object.select_all(action="DESELECT")
     mesh_object.select_set(True)
     bpy.context.view_layer.objects.active = mesh_object
 
-    modifier = mesh_object.modifiers.new(name="Reduce_Faces", type="DECIMATE")
+    remaining_ratio = ratio
+    pass_index = 1
+    while remaining_ratio < 0.999:
+        pass_ratio = max(remaining_ratio, 0.55)
+        modifier = mesh_object.modifiers.new(name=f"Reduce_Faces_{pass_index}", type="DECIMATE")
+        modifier.ratio = pass_ratio
+        if hasattr(modifier, "use_collapse_triangulate"):
+            modifier.use_collapse_triangulate = False
+        bpy.ops.object.modifier_apply(modifier=modifier.name)
+
+        remaining_ratio /= pass_ratio
+        pass_index += 1
+        if pass_index > 12:
+            break
+
+
+def trim_to_target_faces(mesh_object: bpy.types.Object, target_faces: int) -> None:
+    current_faces = mesh_face_count(mesh_object)
+    if current_faces <= target_faces:
+        return
+
+    ratio = max(0.90, target_faces / current_faces)
+    modifier = mesh_object.modifiers.new(name="Reduce_Faces_Final", type="DECIMATE")
     modifier.ratio = ratio
     if hasattr(modifier, "use_collapse_triangulate"):
-        modifier.use_collapse_triangulate = True
+        modifier.use_collapse_triangulate = False
     bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
@@ -211,12 +238,9 @@ def smooth_mesh_shading(mesh_object: bpy.types.Object) -> None:
     bpy.ops.object.select_all(action="DESELECT")
     mesh_object.select_set(True)
     bpy.context.view_layer.objects.active = mesh_object
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.normals_make_consistent(inside=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
 
     mesh = mesh_object.data
+    mesh.validate(clean_customdata=False)
     for polygon in mesh.polygons:
         polygon.use_smooth = True
     mesh.update()
@@ -350,6 +374,7 @@ def reduce_obj(
     ratio = min(1.0, max(min_ratio, target_faces / source_faces))
     if ratio < 0.999:
         decimate_mesh(mesh_object, ratio)
+        trim_to_target_faces(mesh_object, target_faces)
     smooth_mesh_shading(mesh_object)
 
     export_obj(mesh_object, output_path)
